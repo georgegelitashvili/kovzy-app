@@ -11,6 +11,14 @@ import {
 } from "react-native";
 import axiosInstance from "../../apiConfig/apiRequests";
 import { String, LanguageContext } from "../Language";
+import {
+  unwrapActionResult,
+  isActionOk,
+  isZapioPriceChanged,
+  actionErrorMessage,
+  requestErrorMessage,
+  zapioPriceChangedMessage,
+} from "../../utils/orderActionResponse";
 
 export default function OrdersModalContent(props) {
   const { width, height } = useWindowDimensions();
@@ -34,25 +42,45 @@ export default function OrdersModalContent(props) {
 
   // console.log(props.forDelivery);
   const acceptOrder = async () => {
-
     setLoading(true);
 
+    let result;
     try {
-      console.log("orderData:", orderData.data);
-      // Step 1: Send `url_deliveronRecheck` request if deliveron is enabled
-
-      // Step 2: Send `url_acceptOrder` request (either directly or after successful recheck)
-      await axiosInstance.post(props.options.url_acceptOrder, acceptData.data);
-
-      Alert.alert(dictionary["general.alerts"], dictionary['dv.orderSuccess'], [
+      const acceptResponse = await axiosInstance.post(props.options.url_acceptOrder, acceptData.data);
+      result = unwrapActionResult(acceptResponse);
+    } catch (error) {
+      setLoading(false);
+      Alert.alert(dictionary["general.alerts"], requestErrorMessage(error, dictionary), [
         { text: dictionary["okay"], onPress: () => props.hideModal() },
       ]);
-      setLoading(false);
-    } catch (error) {
-      console.log("Error in acceptOrder:", error);
-    } finally {
-      setLoading(false);
+      return;
     }
+
+    setLoading(false);
+
+    if (isZapioPriceChanged(result)) {
+      Alert.alert(
+        dictionary["general.alerts"],
+        zapioPriceChangedMessage(result, dictionary),
+        [
+          { text: dictionary["cancel"] || "Cancel", style: "cancel", onPress: () => props.hideModal() },
+          { text: dictionary["orders.accept"] || "Accept", onPress: () => acceptOrder() },
+        ],
+        { cancelable: false }
+      );
+      return;
+    }
+
+    if (!isActionOk(result)) {
+      Alert.alert(dictionary["general.alerts"], actionErrorMessage(result, dictionary), [
+        { text: dictionary["okay"], onPress: () => props.hideModal() },
+      ]);
+      return;
+    }
+
+    Alert.alert(dictionary["general.alerts"], dictionary['dv.orderSuccess'], [
+      { text: dictionary["okay"], onPress: () => props.hideModal() },
+    ]);
   };
 
   useEffect(() => {

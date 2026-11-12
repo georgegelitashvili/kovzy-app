@@ -4,6 +4,7 @@ import { StyleSheet, View, Keyboard, TouchableWithoutFeedback, Alert, useWindowD
 import axiosInstance from "../../apiConfig/apiRequests";
 import Loader from "../generate/loader";
 import { String, LanguageContext } from '../Language';
+import { unwrapActionResult, isActionOk, actionErrorMessage, requestErrorMessage } from "../../utils/orderActionResponse";
 
 export default function OrdersModalContent(props) {
   const { width, height } = useWindowDimensions();
@@ -26,17 +27,23 @@ export default function OrdersModalContent(props) {
   const rejectOrder = () => {
     setLoading(true);
     axiosInstance.post(props.options.url_rejectOrder, orderData.data).then(resp => {
-      console.log(resp.data);
-      setLoading(false); 
-      if (resp.data.data?.status == 0 || resp.data.data?.status == -1) {
-        setLoading(false);
+      setLoading(false);
+      const result = unwrapActionResult(resp);
+      // -1 here means the order was already refunded: treat it as declined.
+      if (isActionOk(result) || Number(result?.status) === -1) {
         Alert.alert(dictionary["general.alerts"], dictionary['orders.declined'], [
-          { text: dictionary["okay"], onPress: () => {
-            setLoading(false); // Reset loading state
-            props.hideModal();
-          }},
+          { text: dictionary["okay"], onPress: () => props.hideModal() },
         ]);
+        return;
       }
+      Alert.alert(dictionary["general.alerts"], actionErrorMessage(result, dictionary), [
+        { text: dictionary["okay"], onPress: () => props.hideModal() },
+      ]);
+    }).catch(error => {
+      setLoading(false);
+      Alert.alert(dictionary["general.alerts"], requestErrorMessage(error, dictionary), [
+        { text: dictionary["okay"], onPress: () => props.hideModal() },
+      ]);
     });
   };
 

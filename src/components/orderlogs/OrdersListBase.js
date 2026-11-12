@@ -17,6 +17,7 @@ import Loader from "../generate/loader";
 // Suppress NETWORK_ERROR toast in this component
 import { LanguageContext } from "../Language";
 import axiosInstance from "../../apiConfig/apiRequests";
+import { getOrderTrackLink } from "../../utils/orderActionResponse";
 import OrdersDetail from "../OrdersDetail";
 import OrdersModal from "../modal/OrdersModalQr";
 import OrdersFilters from "./OrdersFilters";
@@ -264,9 +265,8 @@ export const OrdersListBase = ({ orderType }) => {
 
   // Remove memoization: always re-render for fresh orderDetails
   const RenderEnteredOrdersList = ({ item, toggleContent, isOpen, dictionary, currency, fees, orderDetailsData, isOrderDetailsLoading }) => {
-    const trackLink = [JSON.parse(item.deliveron_data)]?.map(link => {
-      return link.trackLink ?? null;
-    });
+    // Zapio delivery stores its tracking URL in zapio_delivery_data, Deliveron in deliveron_data.
+    const trackLink = [getOrderTrackLink(item)];
     const additionalFees = parseFloat(item.service_fee) / 100;
     const feeData = JSON.parse(item.fees_details || '{}');
     const feesDetails = fees?.reduce((acc, fee) => {

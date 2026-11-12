@@ -6,6 +6,7 @@ import OrdersModalReject from "./OrdersModalReject";
 import OrdersModalStatus from "./OrdersModalStatus";
 import TimePicker from "../generate/TimePicker";
 import { LanguageContext } from "../Language";
+import { normalizePrepTime } from "../../utils/orderActionResponse";
 
 const generateItems = (deliveron) => {
   if (Array.isArray(deliveron) && deliveron.length > 0) {
@@ -57,11 +58,15 @@ export default function OrdersModal({
   options,
   takeAway,
   PendingOrders,
+  defaultPrepTime,
 }) {
   // ALWAYS call ALL hooks at the top level - NEVER conditionally
   const { width, height } = useWindowDimensions();
   const { dictionary } = useContext(LanguageContext);
-  const [forDelivery, setForDelivery] = useState(0); // Default to 0
+  // Start from the merchant's default preparation time, as the web admin does, so
+  // the time shown in the picker is the time sent. 0 = not configured: nothing is sent.
+  const initialPrepTime = normalizePrepTime(defaultPrepTime);
+  const [forDelivery, setForDelivery] = useState(initialPrepTime);
 
   // Calculate responsive dimensions
   const isSmallScreen = width < 400;
@@ -81,9 +86,9 @@ export default function OrdersModal({
   // Reset forDelivery when the modal is visible
   useEffect(() => {
     if (isVisible) {
-      setForDelivery(0);
+      setForDelivery(initialPrepTime);
     }
-  }, [isVisible]);
+  }, [isVisible, initialPrepTime]);
 
   const modalContent = useMemo(() => {
     const commonProps = {
@@ -99,6 +104,7 @@ export default function OrdersModal({
         return (
           <OrdersModalAccept
             {...commonProps}
+            order={orders?.find((item) => item.id == hasItemId) ?? null}
             items={items}
             deliveronOptions={deliveronOptions}
             forDelivery={forDelivery}
@@ -159,6 +165,7 @@ export default function OrdersModal({
                 onChange={(newTime) => setForDelivery(newTime)}
                 showButton={false}
                 backgroundColor={"white"}
+                initialMinutes={initialPrepTime}
               />
             </View>
           )}

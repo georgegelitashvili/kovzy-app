@@ -4,6 +4,7 @@ import { StyleSheet, View, Keyboard, TouchableWithoutFeedback, Alert } from 'rea
 import axiosInstance from "../../apiConfig/apiRequests";
 import Loader from "../generate/loader";
 import { String, LanguageContext } from '../Language';
+import { unwrapActionResult, isActionOk, actionErrorMessage, requestErrorMessage } from "../../utils/orderActionResponse";
 
 
 export default function OrdersModalContent(props) {
@@ -19,17 +20,25 @@ export default function OrdersModalContent(props) {
 
   const finishOrder = () => {
     setLoading(true);
-      axiosInstance.post(acceptOptions, statusData.data).then(resp => {
-        if (resp.data.data.status == 0) {
-          setLoading(false);
-          Alert.alert(dictionary["general.alerts"], dictionary['orders.prepared'], [
-            { text: dictionary["okay"], onPress: () => props.hideModal()},
-          ]);
-        }
-      }).catch((error) => {
-        console.log(error);
-      });
-    };
+    axiosInstance.post(acceptOptions, statusData.data).then(resp => {
+      setLoading(false);
+      const result = unwrapActionResult(resp);
+      if (isActionOk(result)) {
+        Alert.alert(dictionary["general.alerts"], dictionary['orders.prepared'], [
+          { text: dictionary["okay"], onPress: () => props.hideModal()},
+        ]);
+        return;
+      }
+      Alert.alert(dictionary["general.alerts"], actionErrorMessage(result, dictionary), [
+        { text: dictionary["okay"], onPress: () => props.hideModal()},
+      ]);
+    }).catch((error) => {
+      setLoading(false);
+      Alert.alert(dictionary["general.alerts"], requestErrorMessage(error, dictionary), [
+        { text: dictionary["okay"], onPress: () => props.hideModal()},
+      ]);
+    });
+  };
 
   useEffect(() => {
         setStatusData({...statusData, data: {

@@ -3,6 +3,7 @@ export const initialState = {
   fees: [],
   currency: "",
   scheduled: [],
+  defaultPrepTime: null,
   deliveryScheduled: null,
   postponeOrder: false,
   loading: true, // Start with true for initial app load, will be managed conditionally
@@ -48,6 +49,8 @@ export const orderReducer = (state, action) => {
         fees: action.payload.fees,
         currency: action.payload.currency,
         scheduled: action.payload.scheduled,
+        // Older backends don't send it: keep what we have.
+        defaultPrepTime: action.payload.defaultPrepTime ?? state.defaultPrepTime,
         loading: newLoadingState,
         isOpen: updatedIsOpen
       };

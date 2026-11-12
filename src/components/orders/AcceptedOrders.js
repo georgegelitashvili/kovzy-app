@@ -22,6 +22,7 @@ import { AuthContext } from "../../context/AuthProvider";
 import Loader from "../generate/loader";
 import { LanguageContext } from "../Language";
 import axiosInstance from "../../apiConfig/apiRequests";
+import { getOrderTrackLink } from "../../utils/orderActionResponse";
 import OrdersDetail from "../OrdersDetail";
 import OrdersModal from "../modal/OrdersModal";
 import printRows from "../../PrintRows";
@@ -242,9 +243,8 @@ export const AcceptedOrdersList = () => {
 
   // Memoize the order item renderer to prevent unnecessary re-renders
   const RenderEnteredOrdersList = React.memo(({ item }) => {
-    const trackLink = [JSON.parse(item.deliveron_data)]?.map(link => {
-      return link.trackLink ?? null;
-    });
+    // Zapio delivery stores its tracking URL in zapio_delivery_data, Deliveron in deliveron_data.
+    const trackLink = [getOrderTrackLink(item)];
 
     const deliveryPrice = parseFloat(item.delivery_price);
     const additionalFees = parseFloat(item.service_fee) / 100;

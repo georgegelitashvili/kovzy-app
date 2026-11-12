@@ -45,12 +45,14 @@ export const PostponeOrders = () => {
     const [orders, setOrders] = useState([]);
     const [fees, setFees] = useState([]);
     const [currency, setCurrency] = useState("");
+    const [defaultPrepTime, setDefaultPrepTime] = useState(null);
 
     const [options, setOptions] = useState({
         url_unansweredOrders: "",
         url_deliveronRecheck: "",
         url_acceptOrder: "",
-        url_rejectOrder: ""
+        url_rejectOrder: "",
+        url_getZapioFulfillmentQuote: ""
     }); // api options
     const [optionsIsLoaded, setOptionsIsLoaded] = useState(false); // api options
     const [deliveronOptions, setDeliveronOptions] = useState(null);
@@ -87,6 +89,7 @@ export const PostponeOrders = () => {
             url_deliveronRecheck: `https://${domain}/api/v1/admin/deliveronRecheck`,
             url_acceptOrder: `https://${domain}/api/v1/admin/acceptOrder`,
             url_rejectOrder: `https://${domain}/api/v1/admin/rejectOrder`,
+            url_getZapioFulfillmentQuote: `https://${domain}/api/v1/admin/getZapioFulfillmentQuote`,
         });
         setOptionsIsLoaded(true);
     }, [domain]);
@@ -125,6 +128,10 @@ export const PostponeOrders = () => {
             setOrders(data);
             setFees(feesData);
             setCurrency(resp.data.currency);
+            // Older backends don't send it: keep what we have.
+            if (resp.data.default_preparation_time !== undefined) {
+                setDefaultPrepTime(resp.data.default_preparation_time);
+            }
         } catch (error) {
             console.log('Error fetching entered orders full:', error);
             const statusCode = error?.status || 'Unknown';
@@ -390,6 +397,7 @@ export const PostponeOrders = () => {
                     options={options}
                     takeAway={itemTakeAway}
                     PendingOrders={true}
+                    defaultPrepTime={defaultPrepTime}
                 />
             )}
             

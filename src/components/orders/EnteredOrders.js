@@ -93,6 +93,7 @@ export const EnteredOrdersList = () => {
     url_pushToken: "",
     url_updateOrderCart: "",
     url_setDeliveryScheduled: "",
+    url_getZapioFulfillmentQuote: "",
   });
   const [optionsIsLoaded, setOptionsIsLoaded] = useState(false);
   const processedOrdersRef = useRef(new Set());
@@ -171,6 +172,7 @@ export const EnteredOrdersList = () => {
       url_pushToken: `https://${domain}/api/v1/admin/storePushToken`,
       url_updateOrderCart: `https://${domain}/api/v1/admin/updateOrderCart`,
       url_setDeliveryScheduled: `https://${domain}/api/v1/admin/setDeliveryScheduled`,
+      url_getZapioFulfillmentQuote: `https://${domain}/api/v1/admin/getZapioFulfillmentQuote`,
     });
     setOptionsIsLoaded(true);
   }, [domain]);
@@ -284,6 +286,7 @@ export const EnteredOrdersList = () => {
           fees: resp.data.fees,
           currency: resp.data.currency,
           scheduled: resp.data.scheduled,
+          defaultPrepTime: resp.data.default_preparation_time,
           loading: false
         }
       });
@@ -542,6 +545,7 @@ export const EnteredOrdersList = () => {
               fees: languageResponse.data.fees,
               currency: languageResponse.data.currency,
               scheduled: languageResponse.data.scheduled,
+              defaultPrepTime: languageResponse.data.default_preparation_time,
               loading: false,
             },
           });
@@ -922,6 +926,7 @@ export const EnteredOrdersList = () => {
               options={options}
               takeAway={state.itemTakeAway}
               PendingOrders={true}
+              defaultPrepTime={state.defaultPrepTime}
             />
           )}
           <OrdersModalEdit

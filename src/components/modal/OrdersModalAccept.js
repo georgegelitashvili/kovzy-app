@@ -12,6 +12,15 @@ import {
 } from "react-native";
 import axiosInstance from "../../apiConfig/apiRequests";
 import { String, LanguageContext } from "../Language";
+import {
+  unwrapActionResult,
+  isActionOk,
+  isZapioPriceChanged,
+  actionErrorMessage,
+  requestErrorMessage,
+  zapioPriceChangedMessage,
+  isZapioDeliveryOrder,
+} from "../../utils/orderActionResponse";
 
 export default function OrdersModalContent(props) {
   const { width, height } = useWindowDimensions();
@@ -20,6 +29,7 @@ export default function OrdersModalContent(props) {
   const [deliveron, setDeliveron] = useState({ data: [], error: "" });
   const [selected, setSelected] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [quoteChecking, setQuoteChecking] = useState(false);
   const { dictionary } = useContext(LanguageContext);
 
   // Calculate responsive dimensions
@@ -110,6 +120,47 @@ export default function OrdersModalContent(props) {
     }
   }, [selected, props.forDelivery, props.takeAway, deliveron.data]);
 
+  // Zapio delivery: check the live courier price when the dialog opens, as the web
+  // admin does, so a changed price is seen before accepting. Accept checks it again
+  // on the server, so a failure here never blocks accepting.
+  useEffect(() => {
+    const quoteUrl = props.options?.url_getZapioFulfillmentQuote;
+    if (!quoteUrl || !isZapioDeliveryOrder(props.order)) {
+      return undefined;
+    }
+
+    let cancelled = false;
+    setQuoteChecking(true);
+
+    axiosInstance.post(quoteUrl, { Orderid: props.itemId })
+      .then((resp) => {
+        if (cancelled) return;
+        const result = unwrapActionResult(resp);
+        if (result?.price_changed) {
+          Alert.alert(
+            dictionary["general.alerts"],
+            zapioPriceChangedMessage(result, dictionary, { askToAccept: false }),
+            [{ text: dictionary["okay"] }]
+          );
+        }
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        // An older backend has no quote endpoint: accept still checks the price.
+        if (error?.statusCode === 404) return;
+        Alert.alert(dictionary["general.alerts"], requestErrorMessage(error, dictionary), [
+          { text: dictionary["okay"] },
+        ]);
+      })
+      .finally(() => {
+        if (!cancelled) setQuoteChecking(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [props.itemId]);
+
   const acceptOrder = async () => {
     if (props.takeAway !== 1 && props.deliveron?.status !== -2 && deliveron?.data != null && selected === null) {
       setDeliveron({ ...deliveron, error: "Delivery option must be chosen!" });
@@ -134,35 +185,64 @@ export default function OrdersModalContent(props) {
       }
 
       // Step 2: Send `url_acceptOrder` request
-      const acceptResponse = await axiosInstance.post(props.options.url_acceptOrder, acceptData.data);
-
-      if (acceptResponse.data.data?.original?.status === -2 && acceptResponse.data.data?.original?.error !== "") {
-        setLoading(false);
-        setReady(false);
-        Alert.alert("ALERT", acceptResponse.data.data.original.error, [
-          { text: 'OK', onPress: () => props.hideModal() },
-        ]);
-
-        return false;
-      }
-
-      Alert.alert(dictionary["general.alerts"], dictionary['dv.orderSuccess'], [
-        { text: dictionary["okay"], onPress: () => props.hideModal() },
-      ]);
+      await submitAccept();
     } catch (error) {
-      Alert.alert(dictionary["general.alerts"], "შეცდომა მოხდა. გთხოვთ სცადოთ თავიდან.", [
+      setLoading(false);
+      Alert.alert(dictionary["general.alerts"], requestErrorMessage(error, dictionary), [
         { text: dictionary["okay"], onPress: () => props.hideModal() },
       ]);
-    } finally {
-      setLoading(false);
     }
+  };
+
+  // Accept, handling Zapio's "delivery price changed" (-15) by asking the
+  // merchant to confirm the new courier cost and accepting again.
+  const submitAccept = async () => {
+    setLoading(true);
+
+    let result;
+    try {
+      const acceptResponse = await axiosInstance.post(props.options.url_acceptOrder, acceptData.data);
+      result = unwrapActionResult(acceptResponse);
+    } catch (error) {
+      setLoading(false);
+      Alert.alert(dictionary["general.alerts"], requestErrorMessage(error, dictionary), [
+        { text: dictionary["okay"], onPress: () => props.hideModal() },
+      ]);
+      return;
+    }
+
+    setLoading(false);
+
+    if (isZapioPriceChanged(result)) {
+      Alert.alert(
+        dictionary["general.alerts"],
+        zapioPriceChangedMessage(result, dictionary),
+        [
+          { text: dictionary["cancel"] || "Cancel", style: "cancel", onPress: () => props.hideModal() },
+          { text: dictionary["orders.accept"] || "Accept", onPress: () => submitAccept() },
+        ],
+        { cancelable: false }
+      );
+      return;
+    }
+
+    if (!isActionOk(result)) {
+      Alert.alert(dictionary["general.alerts"], actionErrorMessage(result, dictionary), [
+        { text: dictionary["okay"], onPress: () => props.hideModal() },
+      ]);
+      return;
+    }
+
+    Alert.alert(dictionary["general.alerts"], dictionary['dv.orderSuccess'], [
+      { text: dictionary["okay"], onPress: () => props.hideModal() },
+    ]);
   };
 
   return (
     <>
       <TouchableWithoutFeedback onPress={() => Keyboard.dismiss()}>
         <View style={[styles.content, { padding: contentPadding }]}>
-          {loading && <Loader />}
+          {(loading || quoteChecking) && <Loader />}
 
           {props.deliveron?.status !== -2 && props.takeAway !== 1 ? (
             <SelectOption
@@ -186,7 +266,7 @@ export default function OrdersModalContent(props) {
               contentStyle={styles.buttonAcceptContent}
               labelStyle={styles.buttonAcceptLabel}
               onPress={acceptOrder}
-              disabled={loading || (
+              disabled={loading || quoteChecking || (
                 props.deliveron?.status === 1 && 
                 props.takeAway !== 1 && 
                 deliveron?.data?.length === 0
