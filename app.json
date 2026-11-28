@@ -2,7 +2,7 @@
   "expo": {
     "name": "kovzy",
     "slug": "kovzy",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -64,18 +64,19 @@
       "expo-secure-store",
       "expo-updates",
       [
-        "expo-av",
-        {
-          "microphonePermission": false
-        }
-      ],
-      [
         "expo-notifications",
         {
           "icon": "./assets/icon.png",
           "color": "#ffffff",
           "sounds": [
-            "./src/assets/audio/plucky.mp3"
+            "./src/assets/audio/plucky.mp3",
+            "./src/assets/audio/order.mp3",
+            "./src/assets/audio/definite.mp3",
+            "./src/assets/audio/joyous_chime.mp3",
+            "./src/assets/audio/light_hearted.mp3",
+            "./src/assets/audio/pretty_good.mp3",
+            "./src/assets/audio/pristine.mp3",
+            "./src/assets/audio/relax.mp3"
           ],
           "defaultChannel": "kovzyOrders",
           "enableBackgroundRemoteNotifications": true
@@ -83,13 +84,19 @@
       ],
       "expo-asset",
       "expo-font",
-      "@react-native-community/datetimepicker",
       [
         "@sentry/react-native/expo",
         {
           "url": "https://us.sentry.io/",
           "organization": "4506904411439104",
           "project": "4506904415764480"
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": false,
+          "recordAudioAndroid": false
         }
       ]
     ]

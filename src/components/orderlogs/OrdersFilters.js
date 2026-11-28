@@ -1,11 +1,39 @@
 import React, { useState, useContext, useCallback, useEffect, useMemo } from "react";
-import { View, Text, TouchableOpacity, StyleSheet, Modal } from "react-native";
-import { Calendar } from "react-native-calendars";
-import RNPickerSelect from "react-native-picker-select";
+import { View, Text, TouchableOpacity, StyleSheet, ScrollView, useWindowDimensions } from "react-native";
+import { Calendar, LocaleConfig } from "react-native-calendars";
+import AcceptSheet, { AcceptFooter, ACCEPT_GREEN, acceptBodyStyles as body } from "../modal/AcceptSheet";
 import { LanguageContext } from "../Language";
+import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
+import { productColors as C } from "../products/productsUi";
+import { appAlert } from "../../utils/appAlert";
+
+// Calendar month and weekday names in the app language (from the device's Intl data).
+function useCalendarLocale(lang) {
+  return useMemo(() => {
+    if (!lang) return;
+    try {
+      const months = Array.from({ length: 12 }, (_, i) => new Date(2024, i, 1));
+      const week = Array.from({ length: 7 }, (_, i) => new Date(2024, 0, 7 + i)); // Sunday first
+      LocaleConfig.locales[lang] = {
+        monthNames: months.map((d) => d.toLocaleString(lang, { month: "long" })),
+        monthNamesShort: months.map((d) => d.toLocaleString(lang, { month: "short" })),
+        dayNames: week.map((d) => d.toLocaleString(lang, { weekday: "long" })),
+        dayNamesShort: week.map((d) => d.toLocaleString(lang, { weekday: "short" })),
+        today: "",
+      };
+      LocaleConfig.defaultLocale = lang;
+    } catch {
+      // keep the calendar's English names
+    }
+  }, [lang]);
+}
 
 const OrdersFilters = ({ onApplyFilters, filters }) => {
   const { dictionary, userLanguage } = useContext(LanguageContext);
+  const { width } = useWindowDimensions();
+  const isWide = width >= 600;
+  useCalendarLocale(userLanguage);
+  const t = (key, fallback) => dictionary?.[key] || fallback;
   const [isPreparedSelected, setIsPreparedSelected] = useState(true);
   const [isCancelledSelected, setIsCancelledSelected] = useState(false);
   const [dateRange, setDateRange] = useState({
@@ -26,7 +54,7 @@ const OrdersFilters = ({ onApplyFilters, filters }) => {
     }
 
     if (dateRange.startDate && dateRange.endDate && dateRange.startDate > dateRange.endDate) {
-      alert(dictionary["filter.dateRangeError"]);
+      appAlert(dictionary["general.alerts"] || "Alert", dictionary["filter.dateRangeError"], undefined, { kind: "error" });
       return;
     }
 
@@ -74,72 +102,60 @@ const OrdersFilters = ({ onApplyFilters, filters }) => {
   };
 
   const generateMarkedDates = useMemo(() => {
-    let marked = {};
+    const marked = {};
+    const { startDate, endDate } = dateRange;
+    if (!startDate) return marked;
+    const startStr = startDate.toISOString().split("T")[0];
+    const endStr = endDate ? endDate.toISOString().split("T")[0] : startStr;
+    const edge = { color: ACCEPT_GREEN, textColor: "#fff" };
 
-    if (dateRange.startDate) {
-      const startDateStr = dateRange.startDate.toISOString().split("T")[0];
-      
-      // If we have both start and end date (range selection)
-      if (dateRange.endDate) {
-        const endDateStr = dateRange.endDate.toISOString().split("T")[0];
-        
-        marked[startDateStr] = {
-          startingDay: true,
-          color: "green",
-          textColor: "white",
-        };
-
-        // If start and end dates are the same (single date selection)
-        if (startDateStr === endDateStr) {
-          marked[startDateStr] = {
-            selected: true,
-            selectedColor: "green",
-          };
-        } 
-        // If different dates (range selection)
-        else {
-          marked[endDateStr] = {
-            endingDay: true,
-            color: "green",
-            textColor: "white",
-          };
-
-          let current = new Date(dateRange.startDate);
-          current.setDate(current.getDate() + 1);
-
-          while (current < dateRange.endDate) {
-            const dateStr = current.toISOString().split("T")[0];
-            marked[dateStr] = { color: "lightgreen", textColor: "black" };
-            current.setDate(current.getDate() + 1);
-          }
-        }
-      } 
-      // If only start date is selected (waiting for second selection)
-      else {
-        marked[startDateStr] = {
-          selected: true,
-          selectedColor: "green",
-        };
-      }
+    if (startStr === endStr) {
+      marked[startStr] = { ...edge, startingDay: true, endingDay: true };
+      return marked;
     }
-
+    marked[startStr] = { ...edge, startingDay: true };
+    marked[endStr] = { ...edge, endingDay: true };
+    const current = new Date(startDate);
+    current.setUTCDate(current.getUTCDate() + 1);
+    while (current < endDate) {
+      marked[current.toISOString().split("T")[0]] = { color: "#e6f4ec", textColor: "#1e7a46" };
+      current.setUTCDate(current.getUTCDate() + 1);
+    }
     return marked;
   }, [dateRange]);
 
-  const handleMonthChange = (month) => {
-    const updatedMonth = `${new Date().getFullYear()}-${month.toString().padStart(2, "0")}-01`;
-    setCurrentMonth(updatedMonth);
+  // Quick ranges. Days are "YYYY-MM-DD" at UTC midnight, like the calendar's.
+  const dayOf = (date) => new Date(
+    `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`
+  );
+  const presets = useMemo(() => {
+    const now = new Date();
+    const today = dayOf(now);
+    const shift = (days) => dayOf(new Date(now.getFullYear(), now.getMonth(), now.getDate() + days));
+    return [
+      { id: "today", label: t("filter.today", "Today"), start: today, end: today },
+      { id: "yesterday", label: t("filter.yesterday", "Yesterday"), start: shift(-1), end: shift(-1) },
+      { id: "last7", label: t("filter.last7Days", "Last 7 days"), start: shift(-6), end: today },
+      { id: "thisMonth", label: t("filter.thisMonth", "This month"), start: dayOf(new Date(now.getFullYear(), now.getMonth(), 1)), end: today },
+      {
+        id: "lastMonth",
+        label: t("filter.lastMonth", "Last month"),
+        start: dayOf(new Date(now.getFullYear(), now.getMonth() - 1, 1)),
+        end: dayOf(new Date(now.getFullYear(), now.getMonth(), 0)),
+      },
+    ];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dictionary, isCalendarVisible]);
+  const sameDay = (a, b) => !!a && !!b && a.toISOString().slice(0, 10) === b.toISOString().slice(0, 10);
+  const activePreset = presets.find((p) => sameDay(p.start, dateRange.startDate) && sameDay(p.end, dateRange.endDate || dateRange.startDate));
+  const pickPreset = (preset) => {
+    setDateRange({ startDate: preset.start, endDate: preset.end });
+    setCurrentMonth(preset.start.toISOString().slice(0, 8) + "01");
   };
 
   const clearDateRange = () => {
     setDateRange({ startDate: null, endDate: null });
   };
-
-  const monthOptions = useMemo(() =>
-    Array.from({ length: 12 }, (_, i) => ({
-      label: new Date(2024, i, 1).toLocaleString(userLanguage, { month: "long" }),
-      value: (i + 1).toString().padStart(2, "0"),
-    })), [userLanguage]);
 
   const formatDate = (date) => {
     if (!date) return "";
@@ -154,126 +170,295 @@ const OrdersFilters = ({ onApplyFilters, filters }) => {
         : formatDate(dateRange.startDate))
     : dictionary["filter.selectDateRange"];
 
+  // Status pills: at least one stays on (none on would show nothing useful).
+  const togglePrepared = () => {
+    if (isPreparedSelected && !isCancelledSelected) return;
+    setIsPreparedSelected(!isPreparedSelected);
+  };
+  const toggleCancelled = () => {
+    if (isCancelledSelected && !isPreparedSelected) return;
+    setIsCancelledSelected(!isCancelledSelected);
+  };
+
   return (
     <View style={styles.card}>
-      <Text style={styles.label}>{dictionary["filter.orderStatus"]}</Text>
-      <View style={styles.statusRow}>
-        <TouchableOpacity
-          style={styles.checkboxContainer}
-          onPress={() => setIsPreparedSelected(!isPreparedSelected)}
-          accessibilityLabel={dictionary["filter.prepared"]}
-        >
-          <View style={[styles.checkbox, isPreparedSelected && styles.checkboxSelected]}>
-            {isPreparedSelected && <Text style={styles.checkboxIcon}>✓</Text>}
-          </View>
-          <Text style={styles.checkboxLabel}>{dictionary["filter.prepared"]}</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.checkboxContainer}
-          onPress={() => setIsCancelledSelected(!isCancelledSelected)}
-          accessibilityLabel={dictionary["filter.cancelled"]}
-        >
-          <View style={[styles.checkbox, isCancelledSelected && styles.checkboxSelected]}>
-            {isCancelledSelected && <Text style={styles.checkboxIcon}>✓</Text>}
-          </View>
-          <Text style={styles.checkboxLabel}>{dictionary["filter.cancelled"]}</Text>
-        </TouchableOpacity>
+      <View style={styles.pillRow}>
+        <StatusPill
+          label={dictionary["filter.prepared"] || "Prepared"}
+          selected={isPreparedSelected}
+          tone="green"
+          onPress={togglePrepared}
+        />
+        <StatusPill
+          label={dictionary["filter.cancelled"] || "Cancelled"}
+          selected={isCancelledSelected}
+          tone="red"
+          onPress={toggleCancelled}
+        />
       </View>
 
-      <View style={styles.dateRangeContainer}>
+      <View style={styles.dateButton}>
         <TouchableOpacity
-          style={styles.dateRangeButton}
+          style={styles.dateMain}
           onPress={() => setIsCalendarVisible(true)}
-          accessibilityLabel="Select Date Range"
+          accessibilityRole="button"
+          accessibilityLabel={dictionary["filter.selectDateRange"] || "Select date range"}
         >
-          <Text style={styles.dateRangeText}>{dateRangeText}</Text>
+          <MaterialCommunityIcons name="calendar-range" size={20} color={C.linkBlue} />
+          <Text style={[styles.dateText, !dateRange.startDate && styles.datePlaceholder]} numberOfLines={1}>
+            {dateRangeText}
+          </Text>
         </TouchableOpacity>
         {dateRange.startDate && (
           <TouchableOpacity
-            style={styles.clearButton}
+            style={styles.dateClear}
             onPress={clearDateRange}
-            accessibilityLabel="Clear Date Range"
+            accessibilityRole="button"
+            accessibilityLabel={dictionary["filter.clearDates"] || "Clear dates"}
           >
-            <Text style={styles.clearButtonText}>X</Text>
+            <MaterialCommunityIcons name="close" size={20} color={C.textMuted} />
           </TouchableOpacity>
         )}
       </View>
 
-      <Modal visible={isCalendarVisible} transparent={true} animationType="slide">
-        <View style={styles.modalContainer}>
-          <View style={styles.modalContent}>
-            <RNPickerSelect
-              onValueChange={handleMonthChange}
-              items={monthOptions}
-              placeholder={{ label: dictionary["selectMonth"], value: null }}
-              style={{
-                inputIOS: styles.picker,
-                inputAndroid: styles.picker,
-              }}
-            />
 
-            {/* Calendar Component */}
-            <Calendar
-              key={currentMonth}
-              current={currentMonth}
-              locale={userLanguage}
-              onMonthChange={(month) => setCurrentMonth(`${month.year}-${month.month.toString().padStart(2, "0")}-01`)}
-              renderHeader={(date) => {
+      <AcceptSheet
+        visible={isCalendarVisible}
+        onClose={() => setIsCalendarVisible(false)}
+        title={t("filter.selectDateRange", "Select dates")}
+        closeLabel={t("done", "Done")}
+      >
+        <View style={body.wrapper}>
+          <ScrollView style={body.body} contentContainerStyle={[body.bodyContent, isWide && body.bodyContentWide]}>
+            <View style={styles.presetRow}>
+              {presets.map((preset) => {
+                const active = activePreset?.id === preset.id;
                 return (
-                  <Text style={{ fontSize: 18 }}>
+                  <TouchableOpacity
+                    key={preset.id}
+                    style={[styles.preset, active && styles.presetActive]}
+                    onPress={() => pickPreset(preset)}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                  >
+                    <Text style={[styles.presetText, active && styles.presetTextActive]}>{preset.label}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <View style={styles.rangeRow}>
+              <View style={styles.rangeBox}>
+                <Text style={styles.rangeLabel}>{t("filter.from", "From")}</Text>
+                <Text style={styles.rangeValue} numberOfLines={1}>{dateRange.startDate ? formatDate(dateRange.startDate) : "—"}</Text>
+              </View>
+              <MaterialCommunityIcons name="arrow-right" size={18} color={C.textMuted} />
+              <View style={styles.rangeBox}>
+                <Text style={styles.rangeLabel}>{t("filter.to", "To")}</Text>
+                <Text style={styles.rangeValue} numberOfLines={1}>
+                  {dateRange.startDate ? formatDate(dateRange.endDate || dateRange.startDate) : "—"}
+                </Text>
+              </View>
+            </View>
+            {!!dateRange.startDate && !dateRange.endDate && (
+              <Text style={styles.rangeHint}>{t("filter.pickEndDate", "Tap another day to end the range.")}</Text>
+            )}
+
+            <View style={styles.calendarBox}>
+              <Calendar
+                key={`${currentMonth}-${userLanguage}`}
+                current={currentMonth}
+                onMonthChange={(month) => setCurrentMonth(`${month.year}-${month.month.toString().padStart(2, "0")}-01`)}
+                renderHeader={(date) => (
+                  <Text style={styles.calendarHeader}>
                     {new Date(date).toLocaleString(userLanguage, { month: "long", year: "numeric" })}
                   </Text>
-                );
-              }}
-              onDayPress={handleDayPress}
-              markedDates={generateMarkedDates}
-              markingType={dateRange.endDate ? "period" : "simple"}
-            />
-
-            <TouchableOpacity
-              style={styles.modalCloseButton}
-              onPress={() => setIsCalendarVisible(false)}
-              accessibilityLabel="Close Calendar"
-            >
-              <Text style={styles.modalCloseButtonText}>{dictionary["done"]}</Text>
-            </TouchableOpacity>
-          </View>
+                )}
+                onDayPress={handleDayPress}
+                markedDates={generateMarkedDates}
+                markingType="period"
+                firstDay={1}
+                enableSwipeMonths
+                theme={{
+                  arrowColor: ACCEPT_GREEN,
+                  todayTextColor: ACCEPT_GREEN,
+                  textDayFontWeight: "500",
+                  textDayHeaderFontWeight: "600",
+                  textSectionTitleColor: C.textMuted,
+                  dayTextColor: C.text,
+                  textDisabledColor: "#b8bcc2",
+                  textDayFontSize: 15,
+                  textDayHeaderFontSize: 12,
+                }}
+              />
+            </View>
+          </ScrollView>
+          <AcceptFooter
+            onCancel={clearDateRange}
+            cancelLabel={t("filter.clearDates", "Clear dates")}
+            onAccept={() => setIsCalendarVisible(false)}
+            label={t("done", "Done")}
+            equalWidth
+          />
         </View>
-      </Modal>
+      </AcceptSheet>
     </View>
   );
 };
 
+function StatusPill({ label, selected, tone, onPress }) {
+  const colors = tone === "red"
+    ? { bg: C.redBg, fg: C.redText, border: C.redBorder }
+    : { bg: C.greenBg, fg: C.greenText, border: C.greenBorder };
+  return (
+    <TouchableOpacity
+      style={[styles.pill, selected && { backgroundColor: colors.bg, borderColor: colors.border }]}
+      onPress={onPress}
+      accessibilityRole="checkbox"
+      accessibilityState={{ checked: selected }}
+    >
+      {selected && <MaterialCommunityIcons name="check" size={18} color={colors.fg} />}
+      <Text style={[styles.pillText, selected && { color: colors.fg, fontWeight: "600" }]} numberOfLines={1}>{label}</Text>
+    </TouchableOpacity>
+  );
+}
+
+
 const styles = StyleSheet.create({
   card: {
-    backgroundColor: "white",
-    borderRadius: 10,
-    padding: 16,
-    margin: 0,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 3,
+    backgroundColor: "#fff",
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: C.cardBorder,
+    padding: 14,
+    gap: 12,
   },
-  label: { fontSize: 14, marginBottom: 1 },
-  statusRow: { flexDirection: "row", alignItems: "center", padding: 5 },
-  checkboxContainer: { flexDirection: "row", alignItems: "center", marginVertical: 5, marginRight: 10 },
-  checkbox: { width: 20, height: 20, borderWidth: 1, borderColor: "gray", borderRadius: 4, justifyContent: "center", alignItems: "center", marginRight: 10 },
-  checkboxSelected: { backgroundColor: "#006400", borderColor: "#006400" },
-  checkboxIcon: { color: "white", fontSize: 14 },
-  checkboxLabel: { fontSize: 14 },
-  dateRangeContainer: { flexDirection: "row", alignItems: "center", marginVertical: 5 },
-  dateRangeButton: { flex: 1, borderWidth: 1, borderColor: "gray", borderRadius: 5, padding: 10, alignItems: "center" },
-  dateRangeText: { fontSize: 14 },
-  clearButton: { marginLeft: 10, padding: 10, backgroundColor: "#FF0000", borderRadius: 5 },
-  clearButtonText: { color: "white", fontSize: 14 },
-  modalContainer: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: "rgba(0, 0, 0, 0.5)" },
-  modalContent: { width: "90%", backgroundColor: "white", borderRadius: 10, padding: 20 },
-  modalCloseButton: { marginTop: 10, padding: 10, backgroundColor: "#006400", borderRadius: 5, alignItems: "center" },
-  modalCloseButtonText: { color: "white", fontSize: 16 },
-  picker: { fontSize: 16, padding: 10, borderBottomWidth: 1, borderBottomColor: "gray" },
+  pillRow: {
+    flexDirection: "row",
+    gap: 8,
+  },
+  pill: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 22,
+    borderWidth: 1,
+    borderColor: C.border,
+    backgroundColor: "#fff",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingHorizontal: 12,
+  },
+  pillText: {
+    fontSize: 14,
+    lineHeight: 20,
+    color: C.textMuted,
+    fontWeight: "500",
+  },
+  dateButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    minHeight: 44,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  dateMain: {
+    flex: 1,
+    minHeight: 44,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 12,
+  },
+  dateText: {
+    flex: 1,
+    fontSize: 14,
+    lineHeight: 20,
+    color: C.text,
+    fontWeight: "500",
+  },
+  datePlaceholder: {
+    color: C.textMuted,
+  },
+  dateClear: {
+    width: 44,
+    height: 44,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  presetRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+  },
+  preset: {
+    minHeight: 40,
+    paddingHorizontal: 14,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: C.border,
+    backgroundColor: "#fff",
+    justifyContent: "center",
+  },
+  presetActive: {
+    backgroundColor: "#e6f4ec",
+    borderColor: "#bfe3cd",
+  },
+  presetText: {
+    fontSize: 14,
+    lineHeight: 20,
+    fontWeight: "500",
+    color: C.text,
+  },
+  presetTextActive: {
+    color: "#1e7a46",
+    fontWeight: "600",
+  },
+  rangeRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  rangeBox: {
+    flex: 1,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    backgroundColor: C.screen,
+  },
+  rangeLabel: {
+    fontSize: 12,
+    lineHeight: 16,
+    color: C.textMuted,
+  },
+  rangeValue: {
+    fontSize: 15,
+    lineHeight: 22,
+    fontWeight: "600",
+    color: C.text,
+  },
+  rangeHint: {
+    fontSize: 12,
+    lineHeight: 16,
+    color: C.textMuted,
+    marginTop: -8,
+  },
+  calendarBox: {
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: C.cardBorder,
+    overflow: "hidden",
+    paddingBottom: 6,
+  },
+  calendarHeader: {
+    fontSize: 16,
+    lineHeight: 24,
+    fontWeight: "700",
+    color: C.text,
+    textTransform: "capitalize",
+  },
 });
 
 export default React.memo(OrdersFilters);

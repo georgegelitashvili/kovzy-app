@@ -1,5 +1,5 @@
 import { useState, useCallback, useRef, useEffect, useContext } from 'react';
-import { useAuthState } from '../context/AuthProvider';
+import { useAuthSession } from '../context/AuthProvider';
 import { LanguageContext } from '../components/Language';
 import axiosInstance from '../apiConfig/apiRequests';
 
@@ -8,8 +8,11 @@ import axiosInstance from '../apiConfig/apiRequests';
  * Supports both batch loading (all at once) and lazy loading (on demand)
  * Implements caching and request deduplication
  */
+// One shared empty array, so a card without details keeps the same prop.
+const EMPTY_DETAILS = [];
+
 export const useOrderDetails = () => {
-  const { domain } = useAuthState();
+  const { domain } = useAuthSession();
   const { languageId } = useContext(LanguageContext);
 
   const [orderDetails, setOrderDetails] = useState({});
@@ -174,7 +177,6 @@ export const useOrderDetails = () => {
       return;
     }
 
-    const cachedCount = orderIds.length - orderIdsToFetch.length;
 
     // FIXED: Only set loading state if not already batch loading and showLoader is true
     if (showLoader && !batchLoadingRef.current) {
@@ -292,6 +294,24 @@ export const useOrderDetails = () => {
   }, [markOrderLoading]);
 
   /**
+   * Drop cached details for orders no longer in the list, so the cache doesn't
+   * grow for the whole shift on a tablet that never restarts the app.
+   */
+  const pruneOrderDetails = useCallback((keepIds) => {
+    const keep = new Set(keepIds.map(String));
+    const stale = Object.keys(orderDetailsRef.current).filter(
+      (id) => !keep.has(id) && !loadingOrdersRef.current.has(id)
+    );
+    if (stale.length === 0) return;
+    setOrderDetails(prev => {
+      const updated = { ...prev };
+      stale.forEach((id) => delete updated[id]);
+      orderDetailsRef.current = updated;
+      return updated;
+    });
+  }, []);
+
+  /**
    * Check if order details are loaded for a specific order
    */
   const isOrderDetailsLoaded = useCallback((orderId) => {
@@ -303,7 +323,7 @@ export const useOrderDetails = () => {
    * FIXED: Always return array to prevent undefined issues
    */
   const getOrderDetails = useCallback((orderId) => {
-    return orderDetails[String(orderId)] || [];
+    return orderDetails[String(orderId)] || EMPTY_DETAILS;
   }, [orderDetails]);
 
   /**
@@ -330,6 +350,7 @@ export const useOrderDetails = () => {
     fetchOrderDetailsLazy,
     clearOrderDetails,
     invalidateOrderDetails,
+    pruneOrderDetails,
     isOrderDetailsLoaded,
     isOrderLoading,
     getOrderDetails,

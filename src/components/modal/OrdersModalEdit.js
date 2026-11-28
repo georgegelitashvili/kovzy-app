@@ -1,56 +1,20 @@
 import React, { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
-  Alert,
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   TouchableOpacity,
   View,
   useWindowDimensions,
 } from 'react-native';
-import { Button, Text, TextInput } from 'react-native-paper';
-import { MaterialCommunityIcons } from '@expo/vector-icons';
+import { Text, TextInput } from 'react-native-paper';
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import axiosInstance from '../../apiConfig/apiRequests';
 import { LanguageContext } from '../Language';
-import Loader from '../generate/loader';
+import { productColors as C, translate } from '../products/productsUi';
+import AcceptSheet, { AcceptFooter, acceptBodyStyles as sheetBody } from './AcceptSheet';
+import { appAlert } from "../../utils/appAlert";
 
-function useEditLayout() {
-  const { width, height } = useWindowDimensions();
-  const isPhone = width < 600;
-  const isTablet = width >= 600 && width < 900;
-  const isLargeTablet = width >= 900;
-  const isLandscape = width > height;
-
-  const sheetMaxWidth = isLargeTablet ? 720 : isTablet ? 600 : width;
-  const sheetMaxHeight = isPhone
-    ? height * (isLandscape ? 0.92 : 0.9)
-    : Math.min(height * 0.86, 780);
-
-  return {
-    width,
-    height,
-    isPhone,
-    isTablet,
-    isLargeTablet,
-    isLandscape,
-    sheetMaxWidth,
-    sheetMaxHeight,
-    padding: isPhone ? 14 : isTablet ? 20 : 24,
-    titleSize: isPhone ? 17 : 20,
-    bodySize: isPhone ? 14 : 16,
-    iconSize: isPhone ? 22 : 26,
-    deleteIconSize: isPhone ? 22 : 26,
-    qtyHeight: isPhone ? 40 : 48,
-    qtyBtnWidth: isPhone ? 40 : 48,
-    qtyInputWidth: isPhone ? 68 : 84,
-    qtyFontSize: isPhone ? 16 : 18,
-    packStack: width < 420,
-    footerStack: width < 380,
-  };
-}
+// ---- Cart helpers (unchanged: what is sent to updateOrderCart is the same) ----
 
 function cloneCart(orderData) {
   return (Array.isArray(orderData) ? orderData : []).map((product) => ({
@@ -222,105 +186,117 @@ function clampQuantity(nextValue, max) {
   return Math.min(upper, Math.max(min, safeValue));
 }
 
-function QuantityControls({ value, max, disabled, onChange, layout }) {
+/** True when anything differs from the order as it was opened. */
+function hasCartChanges(products) {
+  const packsChanged = (packs) =>
+    (packs || []).some((pack) => pack.deleted || Number(pack.quantity) !== pack.originalQuantity);
+  return products.some((product) =>
+    product.deleted ||
+    product.amount !== product.originalAmount ||
+    (product.customizables || []).some((cust) => packsChanged(cust.packs)) ||
+    (product.children || []).some((child) =>
+      child.deleted ||
+      child.amount !== child.originalAmount ||
+      (child.customizables || []).some((cust) => packsChanged(cust.packs))
+    )
+  );
+}
+
+const money = (value) => (Number(value) || 0).toFixed(2);
+
+/**
+ * − value + stepper. Items can only be reduced (max = the ordered amount),
+ * so it shows "max N" under the value.
+ */
+function QuantityStepper({ value, max, disabled, onChange, compact = false, t }) {
   const numericValue = Number(value) || 0;
   const maxValue = Number.isFinite(Number(max)) ? Number(max) : null;
-  const atMax = maxValue != null && numericValue >= maxValue;
-  const plusDisabled = disabled || atMax;
-  const displayValue = Number.isFinite(numericValue) ? String(numericValue) : '0';
-  const iconSize = layout.isPhone ? 18 : 22;
+  const minusDisabled = disabled || numericValue <= 0;
+  const plusDisabled = disabled || (maxValue != null && numericValue >= maxValue);
+  const size = compact ? 40 : 44;
 
   return (
-    <View
-      style={[
-        styles.qtyRow,
-        {
-          height: layout.qtyHeight,
-          borderRadius: layout.isPhone ? 10 : 12,
-        },
-        disabled && styles.qtyRowDisabled,
-      ]}
-    >
-      <TouchableOpacity
-        style={[
-          styles.qtyBtn,
-          styles.qtyBtnLeft,
-          { width: layout.qtyBtnWidth, height: layout.qtyHeight },
-          disabled && styles.disabled,
-        ]}
-        disabled={disabled}
-        activeOpacity={0.7}
-        onPress={() => onChange(clampQuantity(numericValue - 1, maxValue))}
-        hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-      >
-        <MaterialCommunityIcons
-          name="minus"
-          size={iconSize}
-          color={disabled ? '#9aa3af' : '#1f2937'}
+    <View style={styles.stepperWrap}>
+      <View style={[styles.stepper, { height: size }, disabled && styles.stepperDisabled]}>
+        <TouchableOpacity
+          style={[styles.stepperBtn, { width: size, height: size }, minusDisabled && styles.dim]}
+          disabled={minusDisabled}
+          onPress={() => onChange(clampQuantity(numericValue - 1, maxValue))}
+          accessibilityRole="button"
+          accessibilityLabel={t('orders.decrease', 'Decrease')}
+        >
+          <MaterialCommunityIcons name="minus" size={20} color={C.text} />
+        </TouchableOpacity>
+        <TextInput
+          mode="flat"
+          dense
+          keyboardType="decimal-pad"
+          value={String(numericValue)}
+          editable={!disabled}
+          underlineColor="transparent"
+          activeUnderlineColor="transparent"
+          selectionColor={C.linkBlue}
+          style={[styles.stepperInput, { height: size }]}
+          contentStyle={styles.stepperInputContent}
+          theme={{ colors: { background: 'transparent', primary: C.linkBlue }, roundness: 0 }}
+          accessibilityLabel={t('orders.quantity', 'Quantity')}
+          onChangeText={(text) => {
+            const cleaned = text.replace(/[^0-9.]/g, '');
+            if (cleaned === '' || cleaned === '.') {
+              onChange(0);
+              return;
+            }
+            onChange(clampQuantity(parseFloat(cleaned), maxValue));
+          }}
         />
-      </TouchableOpacity>
-      <TextInput
-        mode="flat"
-        dense
-        keyboardType="decimal-pad"
-        value={displayValue}
-        editable={!disabled}
-        underlineColor="transparent"
-        activeUnderlineColor="transparent"
-        selectionColor="#2fa360"
-        style={[
-          styles.qtyInput,
-          {
-            width: layout.qtyInputWidth,
-            height: layout.qtyHeight,
-          },
-        ]}
-        contentStyle={[
-          styles.qtyInputContent,
-          {
-            fontSize: layout.qtyFontSize,
-            minHeight: layout.qtyHeight,
-          },
-        ]}
-        theme={{
-          colors: {
-            background: 'transparent',
-            onSurfaceVariant: '#6b7280',
-            primary: '#2fa360',
-          },
-          roundness: 0,
-        }}
-        onChangeText={(text) => {
-          const cleaned = text.replace(/[^0-9.]/g, '');
-          if (cleaned === '' || cleaned === '.') {
-            onChange(0);
-            return;
-          }
-          const next = parseFloat(cleaned);
-          onChange(clampQuantity(next, maxValue));
-        }}
-      />
-      <TouchableOpacity
-        style={[
-          styles.qtyBtn,
-          styles.qtyBtnRight,
-          { width: layout.qtyBtnWidth, height: layout.qtyHeight },
-          plusDisabled && styles.disabled,
-        ]}
-        disabled={plusDisabled}
-        activeOpacity={0.7}
-        onPress={() => onChange(clampQuantity(numericValue + 1, maxValue))}
-        hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-      >
-        <MaterialCommunityIcons
-          name="plus"
-          size={iconSize}
-          color={plusDisabled ? '#9aa3af' : '#1f2937'}
-        />
-      </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.stepperBtn, { width: size, height: size }, plusDisabled && styles.dim]}
+          disabled={plusDisabled}
+          onPress={() => onChange(clampQuantity(numericValue + 1, maxValue))}
+          accessibilityRole="button"
+          accessibilityLabel={t('orders.increase', 'Increase')}
+        >
+          <MaterialCommunityIcons name="plus" size={20} color={C.text} />
+        </TouchableOpacity>
+      </View>
+      {maxValue != null && (
+        <Text style={styles.stepperMax}>{t('orders.maxQuantity', 'max {n}', { n: maxValue })}</Text>
+      )}
     </View>
   );
 }
+
+/** "Remove" / "Undo" for an item. Compact = icon only (pack rows). */
+function RemoveToggle({ removed, disabled, onPress, compact = false, t }) {
+  const label = removed ? t('orders.undoRemove', 'Undo') : t('orders.removeItem', 'Remove');
+  const color = removed ? C.linkBlue : C.redText;
+  return (
+    <TouchableOpacity
+      style={[styles.removeBtn, compact && styles.removeBtnCompact, disabled && styles.dim]}
+      disabled={disabled}
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      hitSlop={compact ? { top: 6, bottom: 6, left: 6, right: 6 } : undefined}
+    >
+      <MaterialCommunityIcons name={removed ? 'undo' : 'delete-outline'} size={20} color={color} />
+      {!compact && <Text style={[styles.removeText, { color }]}>{label}</Text>}
+    </TouchableOpacity>
+  );
+}
+
+function ChangeBadge({ removed, changed, t }) {
+  if (!removed && !changed) return null;
+  return (
+    <View style={[styles.badge, removed ? styles.badgeRemoved : styles.badgeChanged]}>
+      <Text style={[styles.badgeText, { color: removed ? C.redText : C.amberText }]}>
+        {removed ? t('orders.removedBadge', 'Removed') : t('orders.changedBadge', 'Changed')}
+      </Text>
+    </View>
+  );
+}
+
+const unitOf = (item) => (item.originalAmount > 0 ? item.price / item.originalAmount : item.price);
 
 export default function OrdersModalEdit({
   visible,
@@ -332,7 +308,9 @@ export default function OrdersModalEdit({
   onUpdated,
 }) {
   const { dictionary } = useContext(LanguageContext);
-  const layout = useEditLayout();
+  const t = useCallback((key, fallback, vars) => translate(dictionary, key, fallback, vars), [dictionary]);
+  const { width } = useWindowDimensions();
+  const isWide = width >= 600;
   const [products, setProducts] = useState([]);
   const [saving, setSaving] = useState(false);
 
@@ -347,6 +325,9 @@ export default function OrdersModalEdit({
     () => estimatePrice(products, initialPrice),
     [products, initialPrice]
   );
+  const changed = useMemo(() => hasCartChanges(products), [products]);
+  const difference = estimatedPrice - initialPrice;
+  const unit = currency ? ` ${currency}` : '';
 
   const updateProduct = useCallback((productId, updater) => {
     setProducts((prev) =>
@@ -355,7 +336,7 @@ export default function OrdersModalEdit({
   }, []);
 
   const handleSave = useCallback(() => {
-    Alert.alert(
+    appAlert(
       dictionary['general.alerts'] || 'Alert',
       dictionary['orders.confirmUpdateOrder'] ||
         'Are you sure you want to save the changes?',
@@ -379,31 +360,34 @@ export default function OrdersModalEdit({
 
               const payload = response?.data?.data ?? response?.data;
               if (payload?.success) {
-                Alert.alert(
+                appAlert(
                   dictionary['general.alerts'] || 'Alert',
                   dictionary['orders.updateSuccess'] ||
-                    'Order was updated successfully'
+                    'Order was updated successfully',
+                  undefined,
+                  { kind: 'success' }
                 );
                 onUpdated?.(order.id, payload);
                 onClose?.();
               } else {
-                Alert.alert(
+                if (payload?.message) console.log('[edit order] server message:', payload.message);
+                appAlert(
                   dictionary['general.alerts'] || 'Alert',
-                  `${dictionary['orders.updateError'] || 'Failed to update order'}${
-                    payload?.message ? `: ${payload.message}` : ''
-                  }`
+                  dictionary['orders.updateError'] || 'Failed to update order',
+                  undefined,
+                  { kind: 'error' }
                 );
               }
             } catch (error) {
-              const message =
-                error?.response?.data?.data?.message ||
-                error?.response?.data?.message ||
-                error?.message;
-              Alert.alert(
+              console.log('[edit order] failed:', error?.type, error?.message);
+              // Connection problems get their own translated text.
+              const connectionTypes = ['NO_INTERNET', 'REQUEST_TIMEOUT', 'NETWORK_ERROR', 'CONNECTION_REFUSED', 'SSL_ERROR'];
+              const typeText = connectionTypes.includes(error?.type) ? dictionary?.[`errors.${error.type}`] : null;
+              appAlert(
                 dictionary['general.alerts'] || 'Alert',
-                `${dictionary['orders.updateError'] || 'Failed to update order'}${
-                  message ? `: ${message}` : ''
-                }`
+                typeText || dictionary['orders.updateError'] || 'Failed to update order',
+                undefined,
+                { kind: 'error' }
               );
             } finally {
               setSaving(false);
@@ -415,35 +399,28 @@ export default function OrdersModalEdit({
   }, [dictionary, updateUrl, order, products, onUpdated, onClose]);
 
   const renderPacks = (packs, onPackChange, parentDeleted) =>
-    (packs || []).map((pack) => (
-      <View
-        key={`pack-${pack.id}`}
-        style={[
-          styles.packRow,
-          layout.packStack && styles.packRowStacked,
-          (pack.deleted || parentDeleted) && styles.deleted,
-        ]}
-      >
-        <Text
-          style={[
-            styles.packName,
-            { fontSize: layout.bodySize - 1 },
-            layout.packStack && styles.packNameStacked,
-          ]}
-          numberOfLines={2}
-        >
-          {pack.name} ({pack.price_modifier} {currency})
-        </Text>
-        <View style={styles.packControls}>
-          <QuantityControls
+    (packs || []).map((pack) => {
+      const removed = pack.deleted || parentDeleted;
+      return (
+        <View key={`pack-${pack.id}`} style={[styles.packRow, removed && styles.removedRow]}>
+          <View style={styles.packInfo}>
+            <Text style={[styles.packName, removed && styles.strike]} numberOfLines={2}>{pack.name}</Text>
+            {Number(pack.price_modifier) !== 0 && (
+              <Text style={styles.packPrice}>{`+${money(pack.price_modifier)}${unit}`}</Text>
+            )}
+          </View>
+          <QuantityStepper
             value={pack.quantity}
             max={pack.originalQuantity}
-            disabled={pack.deleted || parentDeleted}
+            disabled={removed}
             onChange={(quantity) => onPackChange(pack.id, { quantity })}
-            layout={layout}
+            compact
+            t={t}
           />
-          <TouchableOpacity
-            style={styles.iconHit}
+          <RemoveToggle
+            removed={pack.deleted}
+            disabled={parentDeleted}
+            compact
             onPress={() =>
               onPackChange(
                 pack.id,
@@ -452,187 +429,124 @@ export default function OrdersModalEdit({
                   : { deleted: true, quantity: 0 }
               )
             }
-            disabled={parentDeleted}
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-          >
-            <MaterialCommunityIcons
-              name={pack.deleted ? 'undo' : 'delete-outline'}
-              size={layout.deleteIconSize}
-              color={pack.deleted ? '#2fa360' : '#f14c4c'}
-            />
-          </TouchableOpacity>
+            t={t}
+          />
         </View>
-      </View>
-    ));
+      );
+    });
+
+  const isTakeaway = Number(order?.take_away) === 1;
+  const chips = [];
+  if (order) {
+    chips.push({
+      icon: isTakeaway ? 'shopping-outline' : 'moped-outline',
+      text: isTakeaway ? (dictionary['orders.takeAway'] || 'Takeaway') : t('orders.delivery', 'Delivery'),
+      tone: 'blue',
+    });
+    if (order.payment_type) chips.push({ text: String(order.payment_type) });
+  }
 
   return (
-    <Modal
+    <AcceptSheet
       visible={visible}
-      animationType={layout.isPhone ? 'slide' : 'fade'}
-      transparent
-      onRequestClose={onClose}
+      onClose={onClose}
+      title={t('orders.editOrderTitle', 'Edit order #{id}', { id: order?.id ?? '' })}
+      chips={chips}
+      closeLabel={dictionary['close'] || 'Close'}
     >
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
-        <View
-          style={[
-            styles.overlay,
-            layout.isPhone ? styles.overlayPhone : styles.overlayTablet,
-          ]}
+      <View style={sheetBody.wrapper}>
+        <ScrollView
+          style={sheetBody.body}
+          contentContainerStyle={[sheetBody.bodyContent, isWide && sheetBody.bodyContentWide]}
+          keyboardShouldPersistTaps="handled"
         >
-          <Pressable style={styles.backdrop} onPress={onClose} />
-          <View
-            style={[
-              styles.sheet,
-              layout.isPhone ? styles.sheetPhone : styles.sheetTablet,
-              {
-                maxWidth: layout.sheetMaxWidth,
-                maxHeight: layout.sheetMaxHeight,
-                width: layout.isPhone ? '100%' : '92%',
-                padding: layout.padding,
-              },
-            ]}
-          >
-            {saving && <Loader show />}
-            <View style={styles.header}>
-              <Text
-                style={[styles.title, { fontSize: layout.titleSize }]}
-                numberOfLines={1}
-              >
-                {dictionary['orders.editOrder'] || 'Edit'} #{order?.id}
-              </Text>
-              <TouchableOpacity
-                onPress={onClose}
-                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                style={styles.iconHit}
-              >
-                <MaterialCommunityIcons
-                  name="close"
-                  size={layout.iconSize}
-                  color="#333"
-                />
-              </TouchableOpacity>
-            </View>
-
-            <View
-              style={[
-                styles.priceRow,
-                !layout.isPhone && styles.priceRowTablet,
-              ]}
-            >
-              <Text style={{ fontSize: layout.bodySize }}>
-                {dictionary['orders.initialPrice'] || 'Initial Price'}:{' '}
-                {initialPrice.toFixed(2)} {currency}
-              </Text>
-              <Text
-                style={[
-                  styles.updatedPrice,
-                  { fontSize: layout.bodySize },
-                ]}
-              >
-                {dictionary['orders.updatedPrice'] || 'New Price'}:{' '}
-                {estimatedPrice.toFixed(2)} {currency}
+          <View style={styles.summary}>
+            <View style={styles.summaryRow}>
+              <Text style={styles.summaryLabel}>{t('orders.originalTotal', 'Ordered')}</Text>
+              <Text style={[styles.summaryValue, changed && styles.strikeMuted]}>
+                {`${money(initialPrice)}${unit}`}
               </Text>
             </View>
+            <View style={styles.summaryRow}>
+              <Text style={styles.summaryLabelStrong}>{t('orders.newTotal', 'New total')}</Text>
+              <View style={styles.summaryRight}>
+                {changed && difference !== 0 && (
+                  <View style={[styles.diff, difference < 0 ? styles.diffDown : styles.diffUp]}>
+                    <Text style={[styles.diffText, { color: difference < 0 ? C.greenText : C.amberText }]}>
+                      {`${difference < 0 ? '−' : '+'}${money(Math.abs(difference))}`}
+                    </Text>
+                  </View>
+                )}
+                <Text style={styles.summaryValueStrong}>{`${money(estimatedPrice)}${unit}`}</Text>
+              </View>
+            </View>
+            <View style={styles.summaryNote}>
+              <MaterialCommunityIcons name="information-outline" size={16} color={C.textMuted} />
+              <Text style={styles.summaryNoteText}>
+                {t('orders.editHint', 'Items can only be reduced or removed. The customer is charged the new total when you accept the order.')}
+              </Text>
+            </View>
+          </View>
 
-            <ScrollView
-              style={styles.scroll}
-              contentContainerStyle={styles.list}
-              keyboardShouldPersistTaps="handled"
-              showsVerticalScrollIndicator
-            >
-              {products.map((product) => (
-                <View
-                  key={`product-${product.id}`}
-                  style={[
-                    styles.productCard,
-                    { padding: layout.isPhone ? 12 : 16 },
-                    product.deleted && styles.deleted,
-                  ]}
-                >
-                  <View style={styles.productHeader}>
-                    <Text
-                      style={[
-                        styles.productName,
-                        { fontSize: layout.bodySize },
-                      ]}
-                      numberOfLines={2}
-                    >
+          {products.map((product) => {
+            const productChanged = !product.deleted && product.amount !== product.originalAmount;
+            return (
+              <View key={`product-${product.id}`} style={[styles.card, product.deleted && styles.cardRemoved]}>
+                <View style={styles.itemHeader}>
+                  <View style={styles.itemInfo}>
+                    <Text style={[styles.itemName, product.deleted && styles.strike]} numberOfLines={2}>
                       {product.name}
                     </Text>
-                    <TouchableOpacity
-                      style={styles.iconHit}
-                      onPress={() =>
-                        updateProduct(product.id, (p) => ({
-                          ...p,
-                          deleted: !p.deleted,
-                        }))
-                      }
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                    >
-                      <MaterialCommunityIcons
-                        name={product.deleted ? 'undo' : 'delete-outline'}
-                        size={layout.deleteIconSize}
-                        color={product.deleted ? '#2fa360' : '#f14c4c'}
-                      />
-                    </TouchableOpacity>
+                    <View style={styles.itemMeta}>
+                      <Text style={styles.itemPrice}>
+                        {`${money(unitOf(product) * (product.deleted ? product.originalAmount : product.amount))}${unit}`}
+                      </Text>
+                      <ChangeBadge removed={product.deleted} changed={productChanged} t={t} />
+                    </View>
                   </View>
-
-                  <QuantityControls
-                    value={product.amount}
-                    max={product.originalAmount}
-                    disabled={product.deleted}
-                    onChange={(amount) =>
-                      updateProduct(product.id, (p) => ({ ...p, amount }))
-                    }
-                    layout={layout}
+                  <RemoveToggle
+                    removed={product.deleted}
+                    onPress={() => updateProduct(product.id, (p) => ({ ...p, deleted: !p.deleted }))}
+                    t={t}
                   />
+                </View>
 
-                  {(product.children || []).map((child) => (
-                    <View
-                      key={`child-${child.id}`}
-                      style={[
-                        styles.childCard,
-                        (child.deleted || product.deleted) && styles.deleted,
-                      ]}
-                    >
-                      <View style={styles.productHeader}>
-                        <Text
-                          style={[
-                            styles.childName,
-                            { fontSize: layout.bodySize - 1 },
-                          ]}
-                        >
-                          {child.name}
-                        </Text>
-                        <TouchableOpacity
-                          style={styles.iconHit}
+                <QuantityStepper
+                  value={product.amount}
+                  max={product.originalAmount}
+                  disabled={product.deleted}
+                  onChange={(amount) => updateProduct(product.id, (p) => ({ ...p, amount }))}
+                  t={t}
+                />
+
+                {(product.children || []).map((child) => {
+                  const childRemoved = child.deleted || product.deleted;
+                  const childChanged = !childRemoved && child.amount !== child.originalAmount;
+                  return (
+                    <View key={`child-${child.id}`} style={[styles.child, childRemoved && styles.removedRow]}>
+                      <View style={styles.itemHeader}>
+                        <View style={styles.itemInfo}>
+                          <Text style={[styles.childName, childRemoved && styles.strike]}>{child.name}</Text>
+                          <ChangeBadge removed={child.deleted && !product.deleted} changed={childChanged} t={t} />
+                        </View>
+                        <RemoveToggle
+                          removed={child.deleted}
                           disabled={product.deleted}
                           onPress={() =>
                             updateProduct(product.id, (p) => ({
                               ...p,
                               children: (p.children || []).map((c) =>
-                                c.id === child.id
-                                  ? { ...c, deleted: !c.deleted }
-                                  : c
+                                c.id === child.id ? { ...c, deleted: !c.deleted } : c
                               ),
                             }))
                           }
-                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                        >
-                          <MaterialCommunityIcons
-                            name={child.deleted ? 'undo' : 'delete-outline'}
-                            size={layout.deleteIconSize - 2}
-                            color={child.deleted ? '#2fa360' : '#f14c4c'}
-                          />
-                        </TouchableOpacity>
+                          t={t}
+                        />
                       </View>
-                      <QuantityControls
+                      <QuantityStepper
                         value={child.amount}
                         max={child.originalAmount}
-                        disabled={child.deleted || product.deleted}
+                        disabled={childRemoved}
                         onChange={(amount) =>
                           updateProduct(product.id, (p) => ({
                             ...p,
@@ -641,18 +555,12 @@ export default function OrdersModalEdit({
                             ),
                           }))
                         }
-                        layout={layout}
+                        compact
+                        t={t}
                       />
                       {(child.customizables || []).map((cust) => (
                         <View key={`cust-${cust.id}`} style={styles.custBlock}>
-                          <Text
-                            style={[
-                              styles.custName,
-                              { fontSize: layout.bodySize - 1 },
-                            ]}
-                          >
-                            {cust.name}
-                          </Text>
+                          <Text style={styles.custName}>{cust.name}</Text>
                           {renderPacks(
                             cust.packs,
                             (packId, patch) =>
@@ -663,302 +571,292 @@ export default function OrdersModalEdit({
                                     ? c
                                     : {
                                         ...c,
-                                        customizables: (c.customizables || []).map(
-                                          (cu) =>
-                                            cu.id !== cust.id
-                                              ? cu
-                                              : {
-                                                  ...cu,
-                                                  packs: (cu.packs || []).map((pk) =>
-                                                    pk.id === packId
-                                                      ? { ...pk, ...patch }
-                                                      : pk
-                                                  ),
-                                                }
+                                        customizables: (c.customizables || []).map((cu) =>
+                                          cu.id !== cust.id
+                                            ? cu
+                                            : {
+                                                ...cu,
+                                                packs: (cu.packs || []).map((pk) =>
+                                                  pk.id === packId ? { ...pk, ...patch } : pk
+                                                ),
+                                              }
                                         ),
                                       }
                                 ),
                               })),
-                            product.deleted || child.deleted
+                            childRemoved
                           )}
                         </View>
                       ))}
                     </View>
-                  ))}
+                  );
+                })}
 
-                  {(product.customizables || []).map((cust) => (
-                    <View key={`pcust-${cust.id}`} style={styles.custBlock}>
-                      <Text
-                        style={[
-                          styles.custName,
-                          { fontSize: layout.bodySize - 1 },
-                        ]}
-                      >
-                        {cust.name}
-                      </Text>
-                      {renderPacks(
-                        cust.packs,
-                        (packId, patch) =>
-                          updateProduct(product.id, (p) => ({
-                            ...p,
-                            customizables: (p.customizables || []).map((cu) =>
-                              cu.id !== cust.id
-                                ? cu
-                                : {
-                                    ...cu,
-                                    packs: (cu.packs || []).map((pk) =>
-                                      pk.id === packId
-                                        ? { ...pk, ...patch }
-                                        : pk
-                                    ),
-                                  }
-                            ),
-                          })),
-                        product.deleted
-                      )}
-                    </View>
-                  ))}
-                </View>
-              ))}
-            </ScrollView>
+                {(product.customizables || []).map((cust) => (
+                  <View key={`pcust-${cust.id}`} style={styles.custBlock}>
+                    <Text style={styles.custName}>{cust.name}</Text>
+                    {renderPacks(
+                      cust.packs,
+                      (packId, patch) =>
+                        updateProduct(product.id, (p) => ({
+                          ...p,
+                          customizables: (p.customizables || []).map((cu) =>
+                            cu.id !== cust.id
+                              ? cu
+                              : {
+                                  ...cu,
+                                  packs: (cu.packs || []).map((pk) =>
+                                    pk.id === packId ? { ...pk, ...patch } : pk
+                                  ),
+                                }
+                          ),
+                        })),
+                      product.deleted
+                    )}
+                  </View>
+                ))}
+              </View>
+            );
+          })}
+        </ScrollView>
 
-            <View
-              style={[
-                styles.footer,
-                layout.footerStack && styles.footerStacked,
-              ]}
-            >
-              <Button
-                mode="outlined"
-                onPress={onClose}
-                style={[
-                  styles.footerBtn,
-                  layout.footerStack && styles.footerBtnStacked,
-                ]}
-                contentStyle={styles.footerBtnContent}
-                labelStyle={{ fontSize: layout.bodySize }}
-              >
-                {dictionary['cancel'] || 'Cancel'}
-              </Button>
-              <Button
-                mode="contained"
-                onPress={handleSave}
-                loading={saving}
-                disabled={saving || products.length === 0}
-                style={[
-                  styles.footerBtn,
-                  styles.saveBtn,
-                  layout.footerStack && styles.footerBtnStacked,
-                ]}
-                contentStyle={styles.footerBtnContent}
-                labelStyle={{ fontSize: layout.bodySize }}
-              >
-                {dictionary['save'] || dictionary['okay'] || 'Save'}
-              </Button>
-            </View>
-          </View>
-        </View>
-      </KeyboardAvoidingView>
-    </Modal>
+        <AcceptFooter
+          onCancel={onClose}
+          onAccept={handleSave}
+          label={saving
+            ? t('orders.saving', 'Saving…')
+            : changed
+              ? t('orders.saveChangesTotal', 'Save · {total}', { total: `${money(estimatedPrice)}${unit}` })
+              : t('orders.noChanges', 'No changes')}
+          cancelLabel={dictionary['cancel'] || 'Cancel'}
+          loading={saving}
+          disabled={!changed || products.length === 0}
+          confirmColor={C.linkBlue}
+          confirmIcon="content-save-outline"
+        />
+      </View>
+    </AcceptSheet>
   );
 }
 
 const styles = StyleSheet.create({
-  flex: {
-    flex: 1,
+  summary: {
+    gap: 8,
+    padding: 14,
+    borderRadius: 12,
+    backgroundColor: C.screen,
   },
-  overlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.45)',
-  },
-  overlayPhone: {
-    justifyContent: 'flex-end',
-    alignItems: 'stretch',
-  },
-  overlayTablet: {
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingHorizontal: 24,
-    paddingVertical: 24,
-  },
-  backdrop: {
-    ...StyleSheet.absoluteFillObject,
-  },
-  sheet: {
-    backgroundColor: '#fff',
-    zIndex: 2,
-  },
-  sheetPhone: {
-    borderTopLeftRadius: 18,
-    borderTopRightRadius: 18,
-    borderBottomLeftRadius: 0,
-    borderBottomRightRadius: 0,
-  },
-  sheetTablet: {
-    borderRadius: 18,
-    elevation: 8,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.18,
-    shadowRadius: 16,
-  },
-  header: {
+  summaryRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 8,
+    justifyContent: 'space-between',
+    gap: 8,
   },
-  title: {
-    flex: 1,
+  summaryRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  summaryLabel: {
+    fontSize: 14,
+    color: C.textMuted,
+  },
+  summaryLabelStrong: {
+    fontSize: 16,
     fontWeight: '700',
-    marginRight: 12,
+    color: C.text,
   },
-  priceRow: {
-    marginBottom: 10,
+  summaryValue: {
+    fontSize: 15,
+    color: C.text,
+  },
+  summaryValueStrong: {
+    fontSize: 20,
+    fontWeight: '700',
+    color: '#000',
+  },
+  strikeMuted: {
+    textDecorationLine: 'line-through',
+    color: C.textMuted,
+  },
+  diff: {
+    borderRadius: 10,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  diffDown: {
+    backgroundColor: C.greenBg,
+  },
+  diffUp: {
+    backgroundColor: C.amberBg,
+  },
+  diffText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  summaryNote: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 6,
+    marginTop: 2,
+  },
+  summaryNoteText: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 18,
+    color: C.textMuted,
+  },
+  card: {
+    gap: 10,
+    padding: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: C.divider,
+    backgroundColor: '#fff',
+  },
+  cardRemoved: {
+    backgroundColor: C.screen,
+  },
+  itemHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+  },
+  itemInfo: {
+    flex: 1,
     gap: 4,
   },
-  priceRowTablet: {
+  itemName: {
+    fontSize: 16,
+    lineHeight: 22,
+    fontWeight: '500',
+    color: C.text,
+  },
+  itemMeta: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'space-between',
-    gap: 12,
-  },
-  updatedPrice: {
-    fontWeight: '700',
-    color: '#2fa360',
-  },
-  scroll: {
-    flexGrow: 0,
-    flexShrink: 1,
-  },
-  list: {
-    paddingBottom: 12,
-  },
-  productCard: {
-    borderWidth: 1,
-    borderColor: '#e5e5e5',
-    borderRadius: 12,
-    marginBottom: 12,
-  },
-  productHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 8,
+    flexWrap: 'wrap',
+    gap: 8,
   },
-  productName: {
-    flex: 1,
-    fontWeight: '700',
-    marginRight: 8,
+  itemPrice: {
+    fontSize: 14,
+    color: C.textMuted,
   },
-  childCard: {
-    marginTop: 8,
-    padding: 10,
-    backgroundColor: '#f7f7f7',
+  strike: {
+    textDecorationLine: 'line-through',
+    color: C.textMuted,
+  },
+  badge: {
     borderRadius: 10,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    alignSelf: 'flex-start',
+  },
+  badgeChanged: {
+    backgroundColor: C.amberBg,
+  },
+  badgeRemoved: {
+    backgroundColor: C.redBg,
+  },
+  badgeText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  removeBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    minHeight: 44,
+    paddingHorizontal: 6,
+  },
+  removeBtnCompact: {
+    width: 44,
+    justifyContent: 'center',
+    paddingHorizontal: 0,
+  },
+  removeText: {
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  stepperWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  stepper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 22,
+    borderWidth: 1.5,
+    borderColor: C.border,
+    backgroundColor: '#fff',
+    overflow: 'hidden',
+  },
+  stepperDisabled: {
+    opacity: 0.45,
+  },
+  stepperBtn: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepperInput: {
+    width: 56,
+    backgroundColor: 'transparent',
+    paddingHorizontal: 0,
+  },
+  stepperInputContent: {
+    textAlign: 'center',
+    fontSize: 16,
+    fontWeight: '600',
+    paddingHorizontal: 0,
+  },
+  stepperMax: {
+    fontSize: 12,
+    color: C.textMuted,
+  },
+  child: {
+    gap: 8,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: C.dividerSoft,
   },
   childName: {
-    flex: 1,
-    fontWeight: '600',
+    fontSize: 15,
+    fontWeight: '500',
+    color: C.text,
+  },
+  removedRow: {
+    opacity: 0.6,
   },
   custBlock: {
-    marginTop: 8,
+    gap: 6,
+    paddingTop: 4,
   },
   custName: {
+    fontSize: 13,
     fontWeight: '600',
-    marginBottom: 4,
+    color: C.textMuted,
   },
   packRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 8,
+    flexWrap: 'wrap',
     gap: 8,
+    paddingVertical: 4,
   },
-  packRowStacked: {
-    flexDirection: 'column',
-    alignItems: 'stretch',
+  packInfo: {
+    flex: 1,
+    minWidth: 120,
   },
   packName: {
-    flex: 1,
+    fontSize: 14,
+    color: C.text,
   },
-  packNameStacked: {
-    marginBottom: 4,
+  packPrice: {
+    fontSize: 12,
+    color: C.textMuted,
   },
-  packControls: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  iconHit: {
-    minWidth: 36,
-    minHeight: 36,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  qtyRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    marginBottom: 10,
-    borderWidth: 1,
-    borderColor: '#d1d5db',
-    backgroundColor: '#f9fafb',
-    overflow: 'hidden',
-  },
-  qtyRowDisabled: {
-    backgroundColor: '#f3f4f6',
-    borderColor: '#e5e7eb',
-  },
-  qtyBtn: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#eef2f7',
-  },
-  qtyBtnLeft: {
-    borderRightWidth: 1,
-    borderRightColor: '#d1d5db',
-  },
-  qtyBtnRight: {
-    borderLeftWidth: 1,
-    borderLeftColor: '#d1d5db',
-  },
-  qtyInput: {
-    margin: 0,
-    padding: 0,
-    backgroundColor: '#fff',
-  },
-  qtyInputContent: {
-    textAlign: 'center',
-    fontWeight: '600',
-    paddingHorizontal: 4,
-    color: '#111827',
-  },
-  deleted: {
-    opacity: 0.45,
-  },
-  disabled: {
-    opacity: 0.55,
-  },
-  footer: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginTop: 10,
-    gap: 10,
-  },
-  footerStacked: {
-    flexDirection: 'column-reverse',
-  },
-  footerBtn: {
-    flex: 1,
-  },
-  footerBtnStacked: {
-    flex: 0,
-    width: '100%',
-  },
-  footerBtnContent: {
-    minHeight: 44,
-  },
-  saveBtn: {
-    backgroundColor: '#2fa360',
+  dim: {
+    opacity: 0.4,
   },
 });

@@ -1,34 +1,36 @@
-import React, { useState, useEffect, useCallback, useContext, useRef } from "react";
+import React, { useState, useEffect, useCallback, useContext, useRef, useMemo } from "react";
 import {
   StyleSheet,
   Dimensions,
   View,
-  Modal,
   TouchableOpacity,
-  Alert,
   AppState,
   FlatList
 } from "react-native";
 
-import { Text, Button, Divider, Card } from "react-native-paper";
-import { FlatGrid } from "react-native-super-grid";
-import { MaterialCommunityIcons, SimpleLineIcons } from "@expo/vector-icons";
-import * as Updates from 'expo-updates';
+import { Text, Divider, Card } from "react-native-paper";
+import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
+import SimpleLineIcons from "@expo/vector-icons/SimpleLineIcons";
 
-import { useAuthState } from "../../context/AuthProvider";
+import { useAuthSession } from "../../context/AuthProvider";
 import Loader from "../generate/loader";
-import { String, LanguageContext } from "../Language";
+import { LanguageContext } from "../Language";
 import axiosInstance from "../../apiConfig/apiRequests";
 import OrdersDetail from "../OrdersDetail";
 import OrdersModal from "../modal/OrdersModalQr";
-import printRows from "../../PrintRows";
 import OrderCardActions from "../orders/OrderCardActions";
+import OrderCardFrame, { orderStatusChip } from "../orders/OrderCardFrame";
+import useRevealOrder from "../../hooks/useRevealOrder";
+import { useNavigation } from "@react-navigation/native";
 
 import NotificationSound from '../../utils/NotificationSound';
 import NotificationManager from '../../utils/NotificationManager';
 import { useOrderDetails } from "../../hooks/useOrderDetails";
+import useOrderPolling from "../../hooks/useOrderPolling";
 import eventEmitter from "../../utils/EventEmitter";
-import { CONNECTION_EVENTS } from "../../utils/connectionMonitor";
+import useListBottomPadding from "../../utils/useListBottomPadding";
+import { useHideReject } from "../../utils/rejectButtonSetting";
+import { ORDER_CLOSED_EVENT } from "../../utils/orderEvents";
 
 const initialWidth = Dimensions.get("window").width;
 const getColumnsByScreenSize = (screenWidth) => {
@@ -38,38 +40,28 @@ const getColumnsByScreenSize = (screenWidth) => {
 };
 
 const initialColumns = getColumnsByScreenSize(initialWidth);
-const getCardSize = (width, columns) => width / columns - (columns > 1 ? 15 : 30);
-let newOrderCount;
-const type = 1;
 
 // render entered orders function
 export const EnteredOrdersList = () => {
-  const { domain, branchid, user } = useAuthState();
-  const [isNotificationReady, setIsNotificationReady] = useState(false);
-  // Use the custom hook for order details management
+  const { domain, branchid, user } = useAuthSession();
+  const { dictionary, languageId } = useContext(LanguageContext);
+  const listBottom = useListBottomPadding();
   const {
-    orderDetails,
     loadingDetails,
     fetchBatchOrderDetails,
     fetchOrderDetailsLazy,
     isOrderDetailsLoaded,
     clearOrderDetails,
+    pruneOrderDetails,
     getOrderDetails
   } = useOrderDetails();
-  const NotificationSoundRef = useRef(NotificationSound);
-  const intervalRef = useRef(null);
+  const NotificationSoundRef = useRef(null);
   const [orders, setOrders] = useState([]);
+  // App setting: Reject hidden on this device (orders are rejected in the admin panel).
+  const rejectRestricted = useHideReject();
   const [fees, setFees] = useState([]);
   const [currency, setCurrency] = useState("");
-  const [scheduled, setScheduled] = useState([]);
-  const [appState, setAppState] = useState(AppState.currentState);
-  const [options, setOptions] = useState({
-    url_unansweredOrders: "",
-    url_acceptOrder: "",
-    url_rejectOrder: "",
-    url_pushToken: ""
-  });
-  const [optionsIsLoaded, setOptionsIsLoaded] = useState(false);
+  const [defaultPrepTime, setDefaultPrepTime] = useState(null);
   const [visible, setVisible] = useState(false);
   const [itemId, setItemId] = useState(null);
   const [itemTakeAway, setItemTakeAway] = useState(null);
@@ -77,73 +69,39 @@ export const EnteredOrdersList = () => {
   const [modalType, setModalType] = useState("");
   const [loading, setLoading] = useState(true);
   const [loadingOptions, setLoadingOptions] = useState(false);
-  const [isPickerVisible, setPickerVisible] = useState(false);
-  const [width, setWidth] = useState(Dimensions.get('window').width);
-  const [numColumns, setNumColumns] = useState(getColumnsByScreenSize(width));
-  const [cardSize, setCardSize] = useState(getCardSize(width, numColumns));
-  const [previousOrderCount, setPreviousOrderCount] = useState(0);
+  const [width, setWidth] = useState(initialWidth);
+  const [numColumns, setNumColumns] = useState(initialColumns);
 
-  const prevLanguageIdRef = useRef(languageId);
+  const options = useMemo(() => (domain ? {
+    url_unansweredOrders: `https://${domain}/api/v1/admin/getUnansweredOrders`,
+    url_acceptOrder: `https://${domain}/api/v1/admin/acceptOrder`,
+    url_rejectOrder: `https://${domain}/api/v1/admin/rejectOrder`,
+    url_pushToken: `https://${domain}/api/v1/admin/storePushToken`,
+  } : {}), [domain]);
+  const optionsIsLoaded = Boolean(domain && branchid);
+
+  // Ids already seen in this session: only orders not in here ring the alert.
+  const seenOrderIdsRef = useRef(new Set());
   const isLanguageChangeInProgressRef = useRef(false);
-  const isComponentMountedRef = useRef(false);
+  const abortControllerRef = useRef(null);
+  const lastResponseKeyRef = useRef(null);
+  const isOpenRef = useRef(isOpen);
+  isOpenRef.current = isOpen;
 
-  const [retryCount, setRetryCount] = useState(0);
-  const MAX_RETRIES = 3;
-  const RETRY_DELAY = 5000;
-  const ordersRef = useRef(orders);
-  const retryCountRef = useRef(retryCount);
-  const startIntervalRef = useRef(null);
-  const fetchEnteredOrdersRef = useRef(null);
+  const onChangeModalState = useCallback(() => {
+    setVisible(false);
+    setLoadingOptions(false);
+    setItemId(null);
+  }, []);
 
-  useEffect(() => {
-    ordersRef.current = orders;
-  }, [orders]);
-
-  useEffect(() => {
-    retryCountRef.current = retryCount;
-  }, [retryCount]);
-
-  const { dictionary, languageId } = useContext(LanguageContext);
-
-  const onChangeModalState = (newState) => {
-    console.log("modal close: ", newState);
-    setTimeout(() => {
-      setVisible(false);
-      setLoadingOptions(false);
-      setLoading(false);
-      setItemId(null);
-    }, 0);
-  };
-
+  // `isOpen` holds the collapsed cards (cards start expanded).
   const toggleContent = useCallback((value) => {
-    setOpenState(prev => {
-      if (prev.includes(value)) {
-        // Currently collapsed - expand it by removing from the closed list
-        return prev.filter((i) => i !== value);
-      } else {
-        // Currently expanded - collapse it by adding to the closed list
-        // Lazy load: fetch order details when expanding if not already loaded
-        if (!orderDetails[value]) {
-          fetchOrderDetailsLazy(value);
-        }
-        return [...prev, value];
-      }
-    });
-  }, [orderDetails, fetchOrderDetailsLazy]);
-
-  const handleReload = async () => {
-    await Updates.reloadAsync();
-  };
-
-  const apiOptions = useCallback(() => {
-    setOptions({
-      url_unansweredOrders: `https://${domain}/api/v1/admin/getUnansweredOrders`,
-      url_acceptOrder: `https://${domain}/api/v1/admin/acceptOrder`,
-      url_rejectOrder: `https://${domain}/api/v1/admin/rejectOrder`,
-      url_pushToken: `https://${domain}/api/v1/admin/storePushToken`,
-    });
-    setOptionsIsLoaded(true);
-  }, [domain]);
+    const collapsed = isOpenRef.current.includes(value);
+    if (collapsed && !isOrderDetailsLoaded(value)) {
+      fetchOrderDetailsLazy(value);
+    }
+    setOpenState(prev => (prev.includes(value) ? prev.filter((i) => i !== value) : [...prev, value]));
+  }, [isOrderDetailsLoaded, fetchOrderDetailsLazy]);
 
   const showModal = (type) => {
     setModalType(type);
@@ -151,133 +109,83 @@ export const EnteredOrdersList = () => {
   };
 
   useEffect(() => {
-    if (!NotificationSoundRef?.current) {
-      console.warn('NotificationSoundRef not ready');
-      return;
-    }
-
-    setIsNotificationReady(true);
-
-    return () => {
-      setIsNotificationReady(false);
-    };
-  }, [NotificationSoundRef]);
-  useEffect(() => {
-    const updateLayout = () => {
-      const newWidth = Dimensions.get('window').width;
-      const columns = getColumnsByScreenSize(newWidth);
-      setWidth(newWidth);
-      setNumColumns(columns);
-      setCardSize(getCardSize(newWidth, columns));
-    };
-
-    const subscription = Dimensions.addEventListener('change', updateLayout);
+    const subscription = Dimensions.addEventListener('change', ({ window }) => {
+      setWidth(window.width);
+      setNumColumns(getColumnsByScreenSize(window.width));
+    });
     return () => subscription?.remove();
   }, []);
 
-  const initializeNotifications = async () => {
-    try {
-      await NotificationManager.initialize(options, branchid, NotificationSoundRef);
-    } catch (error) {
-      console.error('Error initializing NotificationManager:', error);
-    }
-  };
-
-  const fetchEnteredOrders = useCallback(async (showLoader = false) => {
-    if (!user || !options.url_unansweredOrders) {
-      return null;
+  /** One poll. Returns false on failure so the poller backs off. */
+  const fetchEnteredOrders = useCallback(async () => {
+    if (!user || !options.url_unansweredOrders || global.isLoggedOut) {
+      return true;
     }
 
-    // Only show loading when explicitly requested (initial load)
-    if (showLoader) {
-      setLoading(true);
-    }
+    const isLanguageChange = isLanguageChangeInProgressRef.current;
+    abortControllerRef.current = new AbortController();
 
     try {
-      if (__DEV__) {
-        console.log(`📋 Fetching QR orders with languageId: ${languageId}`);
-      }
       const resp = await axiosInstance.post(options.url_unansweredOrders, {
         type: 1,
         page: 1,
         branchid: branchid,
         Languageid: languageId,
-      });
-      const data = resp.data.data;
-      const feesData = resp.data.fees;
-      
-      // Get current order IDs to compare with new ones
-      const currentOrderIds = ordersRef.current.map(order => order.id);
+      }, { signal: abortControllerRef.current.signal });
+      const data = resp.data.data || [];
       const newOrderIds = data.map(order => order.id);
-      
-      // Find orders that are new to the orders state AND don't have cached details
-      const ordersNeedingDetails = newOrderIds.filter(id => 
-        !currentOrderIds.includes(id) && !isOrderDetailsLoaded(id)
-      );
-      
-      // Update orders, fees, and currency first
-      setOrders(data);
-      setFees(feesData);
-      setCurrency(resp.data.currency);
 
+      const unseenIds = newOrderIds.filter(id => !seenOrderIdsRef.current.has(id));
+      if (unseenIds.length > 0 && !isLanguageChange && AppState.currentState === 'active') {
+        NotificationSoundRef.current?.orderReceived?.({
+          orders: data.filter((o) => unseenIds.includes(o.id)),
+          kind: 'qr',
+          currency: resp.data.currency,
+        });
+      }
+      newOrderIds.forEach(id => seenOrderIdsRef.current.add(id));
+
+      const ordersNeedingDetails = newOrderIds.filter(id => !isOrderDetailsLoaded(id));
+      if (ordersNeedingDetails.length > 0) {
+        await fetchBatchOrderDetails(ordersNeedingDetails, false);
+      }
+      pruneOrderDetails(newOrderIds);
+
+      // Older backends don't send it: keep what we have.
+      if (resp.data.default_preparation_time !== undefined) {
+        setDefaultPrepTime(resp.data.default_preparation_time);
+      }
+
+      // Skip the state update when nothing changed, so cards don't re-render every poll.
+      const responseKey = JSON.stringify([data, resp.data.fees, resp.data.currency]);
+      if (responseKey !== lastResponseKeyRef.current || isLanguageChange) {
+        lastResponseKeyRef.current = responseKey;
+        setOrders(data);
+        setFees(resp.data.fees);
+        setCurrency(resp.data.currency);
+        setOpenState(prev => prev.filter(id => newOrderIds.includes(id)));
+      }
+
+      // Every poll: it also tells the side menu this count is fresh (an
+      // unchanged count doesn't re-render it).
       eventEmitter.emit('orderBadgeUpdate', { type: 1, count: data.length });
-
-      // Handle order details fetching
-      if (isLanguageChangeInProgressRef.current) {
-        // During language change, force fetch all order details
-        if (newOrderIds.length > 0) {
-          console.log(`Language change: force fetching details for ${newOrderIds.length} QR orders with languageId: ${languageId}`);
-          await fetchBatchOrderDetails(newOrderIds, true);
-        }
-      } else {
-        // Normal flow - only fetch details for new orders
-        if (ordersNeedingDetails.length > 0) {
-          console.log(`Fetching details for ${ordersNeedingDetails.length} new QR orders:`, ordersNeedingDetails);
-          await fetchBatchOrderDetails(ordersNeedingDetails, showLoader);
-        }
-        // Special case: if this is the very first load, fetch only uncached orders
-        else if (currentOrderIds.length === 0 && newOrderIds.length > 0) {
-          const uncachedOrders = newOrderIds.filter(id => !isOrderDetailsLoaded(id));
-          if (uncachedOrders.length > 0) {
-            console.log(`Initial QR load: fetching details for ${uncachedOrders.length} uncached orders`);
-            await fetchBatchOrderDetails(uncachedOrders, showLoader);
-          }
-        }
-      }
-      
-      // Reset retry count on successful fetch
-      setRetryCount(0);
-      
+      return true;
     } catch (error) {
-      console.log('Error fetching qr entered orders full:', error);
-      const statusCode = error?.status || 'Unknown';
-      console.log('Status code qr entered orders:', statusCode);
-      if (retryCountRef.current < MAX_RETRIES) {
-        setRetryCount(prev => prev + 1);
-        if (__DEV__) {
-          console.log(`Retry attempt ${retryCountRef.current + 1} of ${MAX_RETRIES}`);
-        }
-
-        if (intervalRef.current) {
-          clearInterval(intervalRef.current);
-        }
-
-        setTimeout(() => {
-          startIntervalRef.current?.();
-        }, RETRY_DELAY);
-      } else {
-        if (__DEV__) {
-          console.log('Max retries reached, stopping interval');
-        }
-        if (intervalRef.current) {
-          clearInterval(intervalRef.current);
-        }
-        handleReload();
+      const isCancelled =
+        error?.name === 'AbortError' ||
+        error?.name === 'CanceledError' ||
+        error?.code === 'ERR_CANCELED' ||
+        error?.originalError?.name === 'CanceledError' ||
+        error?.message?.includes?.('canceled');
+      if (isCancelled) return true;
+      if (__DEV__) {
+        console.log('[QR EnteredOrders] Fetch error:', error?.type || error?.message);
       }
+      return false;
     } finally {
-      // Only hide loading if it was shown
-      if (showLoader) {
-        setLoading(false);
+      setLoading(false);
+      if (isLanguageChange) {
+        isLanguageChangeInProgressRef.current = false;
       }
     }
   }, [
@@ -287,171 +195,84 @@ export const EnteredOrdersList = () => {
     languageId,
     isOrderDetailsLoaded,
     fetchBatchOrderDetails,
+    pruneOrderDetails,
   ]);
 
-  useEffect(() => {
-    fetchEnteredOrdersRef.current = fetchEnteredOrders;
-  }, [fetchEnteredOrders]);
+  const refreshOrders = useOrderPolling(fetchEnteredOrders, {
+    enabled: optionsIsLoaded && Boolean(user),
+  });
 
-  const startInterval = useCallback(() => {
-    if (intervalRef.current) {
-      clearInterval(intervalRef.current);
-    }
-    if (__DEV__) {
-      console.log('call interval');
-    }
-    
-    // Initial fetch with loader
-    if (optionsIsLoaded) {
-      fetchEnteredOrdersRef.current?.(true);
-    }
-    
-    intervalRef.current = setInterval(() => {
-      if (optionsIsLoaded) {
-        fetchEnteredOrdersRef.current?.(false);
-      } else if (__DEV__) {
-        console.log('Options not loaded');
+  // Rejected in a popup: reload at once instead of waiting for the next poll.
+  useEffect(() => {
+    const id = eventEmitter.addEventListener(ORDER_CLOSED_EVENT, () => refreshOrders());
+    return () => eventEmitter.removeEventListener(id);
+  }, [refreshOrders]);
+
+  // Language switch: drop the in-flight request (old language) and reload.
+  const prevLanguageIdRef = useRef(languageId);
+  useEffect(() => {
+    if (prevLanguageIdRef.current === languageId) return;
+    prevLanguageIdRef.current = languageId;
+    if (!optionsIsLoaded || !user) return;
+
+    isLanguageChangeInProgressRef.current = true;
+    setLoading(true);
+    lastResponseKeyRef.current = null;
+    abortControllerRef.current?.abort();
+    refreshOrders();
+  }, [languageId, optionsIsLoaded, user, refreshOrders]);
+
+  // Switching domain or branch: start from an empty list.
+  useEffect(() => {
+    setOrders([]);
+    setOpenState([]);
+    setLoading(Boolean(domain && branchid));
+    clearOrderDetails();
+    seenOrderIdsRef.current.clear();
+    lastResponseKeyRef.current = null;
+  }, [domain, branchid, clearOrderDetails]);
+
+  // The alert stops in the background; orders still waiting ring again on return.
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextAppState) => {
+      if (nextAppState === 'background') {
+        NotificationSoundRef.current?.stopSound?.();
+      } else if (nextAppState === 'active') {
+        seenOrderIdsRef.current.clear();
       }
-    }, 5000);
-  }, [optionsIsLoaded]);
-
-  useEffect(() => {
-    startIntervalRef.current = startInterval;
-  }, [startInterval]);
-
-  useEffect(() => {
-    const retryListenerId = eventEmitter.addEventListener(CONNECTION_EVENTS.RETRY, () => {
-      fetchEnteredOrdersRef.current?.(true);
-      startIntervalRef.current?.();
     });
-
     return () => {
-      eventEmitter.removeEventListener(retryListenerId);
+      subscription.remove();
+      NotificationSoundRef.current?.stopSound?.();
     };
   }, []);
 
-  const handleAppStateChange = (nextAppState) => {
-    if (appState.match(/inactive|background/) && nextAppState === "active") {
-      console.log('QR App state changed: background -> active');
-      // Don't interfere if language change is in progress
-      if (!isLanguageChangeInProgressRef.current) {
-        startIntervalRef.current?.();
-      }
-    } else {
-      if (intervalRef.current) {
-        clearInterval(intervalRef.current);
-      }
-    }
-    setAppState(nextAppState);
-  };
-
+  // Registers once per branch; see PushNotificationManager.
   useEffect(() => {
-    if (domain && branchid) {
-      apiOptions();
-    } else if (domain || branchid) {
-      setOptionsIsLoaded(false);
-      setOrders([]);
-      // Clear order details cache when switching domains/branches
-      clearOrderDetails();
-    }
-  }, [domain, branchid, apiOptions, clearOrderDetails]);
+    if (!optionsIsLoaded) return;
+    NotificationManager.initialize(options, branchid, NotificationSoundRef, dictionary).catch((error) => {
+      console.error('Error initializing NotificationManager:', error);
+    });
+  }, [optionsIsLoaded, options, branchid]);
 
-  useEffect(() => {
-    // Skip first run (component mount)
-    if (!isComponentMountedRef.current) {
-      isComponentMountedRef.current = true;
-      if (optionsIsLoaded) {
-        const subscribe = AppState.addEventListener('change', handleAppStateChange);
-        if (intervalRef.current) {
-          clearInterval(intervalRef.current);
-        }
-        startIntervalRef.current?.();
-        console.log('Interval started.');
-        return () => {
-          setPreviousOrderCount(0);
-          if (intervalRef.current) {
-            clearInterval(intervalRef.current);
-          }
-          subscribe.remove();
-        };
-      }
-      return;
-    }
-    
-    // Handle language change
-    const previousLangId = prevLanguageIdRef.current;
-    const hasLanguageChanged = previousLangId !== languageId;
-    
-    if (optionsIsLoaded && hasLanguageChanged) {
-      console.log(`🔄 Language changed from ${previousLangId} to ${languageId}, forcing complete refresh`);
-      
-      // Set language change flag to prevent double intervals
-      isLanguageChangeInProgressRef.current = true;
-      prevLanguageIdRef.current = languageId;
-      
-      // Stop current interval to prevent conflicts
-      if (intervalRef.current) {
-        clearInterval(intervalRef.current);
-      }
-      
-      // Force fetch with new language ID
-      (async () => {
-        try {
-          console.log(`🌍 Fetching QR orders with new languageId: ${languageId}`);
-          
-          // Fetch orders with new language
-          await fetchEnteredOrders(true);
-          
-          // Clear language change flag
-          isLanguageChangeInProgressRef.current = false;
-          
-          // Restart interval
-          startIntervalRef.current?.();
-          
-          console.log(`✅ QR Language change complete - orders and details refreshed with languageId: ${languageId}`);
-        } catch (error) {
-          console.log('Error in QR language change fetch:', error);
-          // Clear language change flag even on error
-          isLanguageChangeInProgressRef.current = false;
-          // Restart interval even on error
-          startIntervalRef.current?.();
-        }
-      })();
-    } else if (optionsIsLoaded && !isLanguageChangeInProgressRef.current) {
-      // Normal flow - no language change
-      const subscribe = AppState.addEventListener('change', handleAppStateChange);
-      if (intervalRef.current) {
-        clearInterval(intervalRef.current);
-      }
-      startIntervalRef.current?.();
-      console.log('Interval started.');
-      return () => {
-        setPreviousOrderCount(0);
-        if (intervalRef.current) {
-          clearInterval(intervalRef.current);
-        }
-        subscribe.remove();
-      };
-    }
-  }, [optionsIsLoaded, languageId, appState]);
+  // New-order popup → this list: scroll to the tapped order, expand and outline it.
+  const navigation = useNavigation();
+  const listRef = useRef(null);
+  const ensureOrderOpen = useCallback((id) => {
+    // Here an id in isOpen means the card is collapsed.
+    if (isOpenRef.current.includes(id)) toggleContent(id);
+  }, [toggleContent]);
+  const showThisList = useCallback(() => {
+    navigation.navigate("QrOrders", { screen: "QrOrdersScreen", params: { screen: "EnteredOrders" } });
+  }, [navigation]);
+  const { highlightIds, revealOrder, onScrollToIndexFailed } = useRevealOrder({
+    listRef,
+    orders,
+    numColumns,
+    ensureOpen: ensureOrderOpen,
+    navigateToList: showThisList,
+  });
 
-  // ****************************
-  // Notifications
-  // ****************************
-  useEffect(() => {
-    initializeNotifications();
-  }, [optionsIsLoaded]);
-
-  useEffect(() => {
-    if (!orders || appState !== "active" || !isNotificationReady) return;
-
-    newOrderCount = Object.keys(orders).length;
-    if (newOrderCount > previousOrderCount) {
-      NotificationSoundRef.current.orderReceived();
-    }
-    setPreviousOrderCount(newOrderCount);
-
-  }, [orders, appState, isNotificationReady]);
 
   const renderEnteredOrdersList = ({ item }) => {
     const additionalFees = parseFloat(item.service_fee) / 100;
@@ -469,156 +290,75 @@ export const EnteredOrdersList = () => {
         width: width / numColumns - (numColumns > 1 ? 15 : 30),
         marginHorizontal: 5
       }}>
-        <Card key={item.id} style={styles.card}>
-          <TouchableOpacity onPress={() => toggleContent(item.id)}>
-            <Card.Content style={styles.head}>
-              <Text variant="headlineMedium" style={styles.header}>
-                <MaterialCommunityIcons
-                  name="music-accidental-sharp"
-                  style={styles.leftIcon}
-                />
-                {item.id}
-              </Text>
-              <Text style={styles.takeAway}>{item.take_away === 1 ? "(" + dictionary["orders.takeAway"] + ")" : ""}</Text>
-              <Text variant="headlineMedium" style={styles.header}>              <SimpleLineIcons
-                  name={isOpen.includes(item.id) ? "arrow-down" : "arrow-up"}
-                  style={styles.rightIcon}
-                />
-              </Text>
-            </Card.Content>
-          </TouchableOpacity>
-          {!isOpen.includes(item.id) ? (
-            <Card.Content>
-              <Text variant="titleSmall" style={styles.title}>
-                {dictionary["orders.status"]}: {dictionary["orders.pending"]}
-              </Text>
-
-              <Text variant="titleSmall" style={styles.title} numberOfLines={2} ellipsizeMode="tail">
-                {dictionary["orders.fName"]}: {item.firstname} {item.lastname}
-              </Text>
-
-              <Text variant="titleSmall" style={styles.title}>
-                {dictionary["orders.phone"]}: {item.phone_number}
-              </Text>
-
-
-              {item.comment ? (
-                <Text variant="titleSmall" style={styles.title}>
-                  {dictionary["orders.comment"]}: {item.comment}
-                </Text>
-              ) : null}
-
-              <Text variant="titleSmall" style={styles.title} numberOfLines={2} ellipsizeMode="tail">
-                {dictionary["orders.paymentMethod"]}: {item.payment_type}
-              </Text>
-
-              <Divider />
-              <OrdersDetail orderId={item.id} orderData={getOrderDetails(item.id)} />
-              <Divider />
-
-              <Text variant="titleMedium" style={styles.title}> {dictionary["orders.initialPrice"]}: {item.real_price} {currency}</Text>
-
-              <Text variant="titleMedium" style={styles.title}> {dictionary["orders.discountedPrice"]}: {item.price} {currency}</Text>
-
-              <Text variant="titleMedium" style={styles.title}> {dictionary["orders.table"]}: {item.table_number}</Text>
-
-              {feesDetails?.length > 0 && (
-                <View>
-                  <Text variant="titleMedium" style={styles.title}>
-                    {dictionary["orders.additionalFees"]}: {additionalFees} {currency}
-                  </Text>
-                  <View style={styles.feeDetailsContainer}>
-                    {feesDetails.map((fee, index) => (
-                      <Text key={index} style={styles.feeDetailText}>
-                        {fee} {currency}
-                      </Text>
-                    ))}
-                  </View>
-                </View>
-              )}
-
-              <Text variant="titleMedium" style={styles.title}>
-                {dictionary["orders.totalcost"]}: {item.total_cost} {currency}
-              </Text>
-              <OrderCardActions
-                onAccept={() => {
-                  setItemId(item.id);
-                  setItemTakeAway(item.take_away);
-                  showModal("accept");
-                }}
-                onReject={() => {
-                  setItemId(item.id);
-                  setItemTakeAway(null);
-                  showModal("reject");
-                }}
-              />
-
-            </Card.Content>
-          ) : null}
-        </Card>
+        <OrderCardFrame
+          item={item}
+          currency={currency}
+          fees={fees}
+          kind="qr"
+          statusChip={orderStatusChip(item.status ?? 0, dictionary)}
+          isOpen={!isOpen.includes(item.id)}
+          onToggle={toggleContent}
+          orderData={getOrderDetails(item.id) || []}
+          highlighted={highlightIds.includes(item.id)}
+        >
+          <OrderCardActions
+            rejectRestricted={rejectRestricted}
+            onAccept={() => {
+              setItemId(item.id);
+              setItemTakeAway(item.take_away);
+              showModal("accept");
+            }}
+            onReject={() => {
+              setItemId(item.id);
+              setItemTakeAway(null);
+              showModal("reject");
+            }}
+          />
+        </OrderCardFrame>
       </View>
     )
   };
-
-  const getItemLayout = useCallback((data, index) => ({
-    length: cardSize,
-    offset: cardSize * index,
-    index,
-  }), [cardSize]);
 
   return (
     <View style={{ flex: 1, width: width }}>
       {loadingOptions ? <Loader /> : null}
 
-      {/* Always render NotificationSound */}
-      <NotificationSound ref={NotificationSoundRef} />
+      <NotificationSound ref={NotificationSoundRef} onOpenOrder={revealOrder} />
 
-      {/* Show loader while loading orders or order details on initial load */}
+      {visible && (
+        <OrdersModal
+          isVisible={visible}
+          onChangeState={onChangeModalState}
+          orders={orders}
+          hasItemId={itemId}
+          type={modalType}
+          options={options}
+          takeAway={itemTakeAway}
+          PendingOrders={true}
+          defaultPrepTime={defaultPrepTime}
+          currency={currency}
+        />
+      )}
+
       {(loading || loadingDetails) ? (
         <Loader show={loading || loadingDetails} />
       ) : (
-        /* Display orders when loaded */
-        (!orders || orders.length === 0) ? (
-          null
-        ) : (
-          <FlatList
-            data={[{}]} // Dummy data for the FlatList since we're using ListHeaderComponent for main content
-            renderItem={null} // No items in the FlatList itself
-            keyExtractor={() => 'dummy-header-content'} // Fixed key for the single dummy item
-            showsVerticalScrollIndicator={false}
-            ListHeaderComponent={
-              <View style={{ flexDirection: 'row', flexWrap: 'nowrap', flex: 1 }}>
-                {visible && (
-                  <OrdersModal
-                    isVisible={visible}
-                    onChangeState={onChangeModalState}
-                    orders={orders}
-                    hasItemId={itemId}
-                    type={modalType}
-                    options={options}
-                    takeAway={itemTakeAway}
-                    PendingOrders={true}
-                  />
-                )}
-                <FlatList
-                  key={`flat-list-${numColumns}`}
-                  numColumns={numColumns}
-                  spacing={10}
-                  data={orders}
-                  renderItem={renderEnteredOrdersList}
-                  keyExtractor={(item) => (item && item.id ? item.id.toString() : '')}
-                  style={{ flex: 1 }}
-                  onEndReachedThreshold={0.5}
-                  removeClippedSubviews={true}
-                  maxToRenderPerBatch={10}
-                  windowSize={10}
-                  initialNumToRender={10}
-                  getItemLayout={getItemLayout}
-                />
-              </View>
-            }
-          />
-        )
+        <FlatList
+          ref={listRef}
+          onScrollToIndexFailed={onScrollToIndexFailed}
+          key={`flat-list-${numColumns}`}
+          numColumns={numColumns}
+          data={orders}
+          renderItem={renderEnteredOrdersList}
+          keyExtractor={(item) => String(item.id)}
+          style={{ flex: 1 }}
+          contentContainerStyle={{ paddingBottom: listBottom }}
+          showsVerticalScrollIndicator={false}
+          removeClippedSubviews={true}
+          maxToRenderPerBatch={10}
+          windowSize={10}
+          initialNumToRender={10}
+        />
       )}
     </View>
   );

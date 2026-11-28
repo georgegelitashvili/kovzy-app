@@ -1,40 +1,74 @@
-import React, { useState, useEffect, useCallback, useContext, useRef, memo } from "react";
+import React, { useState, useEffect, useCallback, useContext, useRef, useMemo } from "react";
 import {
   StyleSheet,
   Dimensions,
   View,
   TouchableOpacity,
   ActivityIndicator,
-  FlatList
+  Linking,
 } from "react-native";
 import { useFocusEffect } from "@react-navigation/native";
 import { Text, Divider, Card } from "react-native-paper";
 import { FlatGrid } from "react-native-super-grid";
-import { MaterialCommunityIcons, SimpleLineIcons } from "@expo/vector-icons";
+import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
+import SimpleLineIcons from "@expo/vector-icons/SimpleLineIcons";
 
 import { AuthContext } from "../../context/AuthProvider";
-import Loader from "../generate/loader";
 // Suppress NETWORK_ERROR toast in this component
 import { LanguageContext } from "../Language";
 import axiosInstance from "../../apiConfig/apiRequests";
-import { getOrderTrackLink } from "../../utils/orderActionResponse";
 import OrdersDetail from "../OrdersDetail";
-import OrdersModal from "../modal/OrdersModalQr";
+import OrderCardFrame, { orderStatusChip } from "../orders/OrderCardFrame";
 import OrdersFilters from "./OrdersFilters";
 import { useOrderDetails } from "../../hooks/useOrderDetails";
+import useListBottomPadding from "../../utils/useListBottomPadding";
 
-const initialWidth = Dimensions.get("window").width;
 const getColumnsByScreenSize = (screenWidth) => {
   if (screenWidth < 600) return 1; // Mobile phones
   if (screenWidth < 960) return 2; // Tablets
   return 3; // Larger screens
 };
 
-const initialColumns = getColumnsByScreenSize(initialWidth);
 const getCardSize = (width, columns) => width / columns - (columns > 1 ? 15 : 30);
 
-export const OrdersListBase = ({ orderType }) => {
-  // No longer block grid on allDetailsLoaded; let each card handle its own loader
+// Orders per request, for the first page and for each scroll page.
+const PAGE_SIZE = 10;
+// Coming back to a tab within this time shows what is loaded instead of
+// fetching again; pull the list down to refresh it now.
+const REFRESH_AFTER_MS = 60000;
+const keyExtractor = (item) => String(item.id);
+
+const pad2 = (n) => String(n).padStart(2, '0');
+// The filter passes the picked calendar day as "YYYY-MM-DD"; use it as is.
+const localDate = (value) => {
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value)) return value.slice(0, 10);
+  const date = new Date(value);
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+};
+
+const buildRequestFilters = (appliedFilters, orderType, branchid) => {
+  const requestFilters = {
+    status: { exact: appliedFilters.orderStatus },
+    type: { exact: orderType.toString() },
+    branchid: { exact: String(branchid) },
+  };
+
+  if (appliedFilters.startDate) {
+    const startDate = appliedFilters.startDate;
+    const endDate = appliedFilters.endDate || appliedFilters.startDate;
+
+    // Whole local days. The backend stores created_at in shop time
+    // (Asia/Tbilisi); converting to UTC shifted the range by 4 hours and cut
+    // off each day's evening orders.
+    requestFilters.created_at = {
+      min: `${localDate(startDate)} 00:00:00`,
+      max: `${localDate(endDate)} 23:59:59`,
+    };
+  }
+  return requestFilters;
+};
+
+const OrdersListBase = ({ orderType }) => {
   const [filters, setFilters] = useState({
     orderType: "all",
     orderStatus: "2",
@@ -42,199 +76,137 @@ export const OrdersListBase = ({ orderType }) => {
     dateRangeStart: "",
   });
   const { domain, branchid, user } = useContext(AuthContext);
-  const intervalRef = useRef(null);
   const [orders, setOrders] = useState([]);
   const [fees, setFees] = useState([]);
   const [currency, setCurrency] = useState("");
-  const [options, setOptions] = useState({
-    url_getOrdersLogs: "",
-    url_checkOrderStatus: "",
-  });
 
-  // Use the custom hook for order details management
   const {
-    orderDetails,
-    loadingDetails,
     fetchBatchOrderDetails,
-    clearOrderDetails,
+    pruneOrderDetails,
     getOrderDetails,
-    isOrderDetailsLoaded,
     isOrderLoading
   } = useOrderDetails();
 
-  const [optionsIsLoaded, setOptionsIsLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [loadingOptions, setLoadingOptions] = useState(false);
-
-  const [loadingMore, setLoadingMore] = useState(false); // For infinite scroll
-  const [hasMore, setHasMore] = useState(true); // To check if more data is available
+  const [refreshing, setRefreshing] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(true);
 
   const [width, setWidth] = useState(Dimensions.get('window').width);
   const [numColumns, setNumColumns] = useState(getColumnsByScreenSize(width));
   const [cardSize, setCardSize] = useState(getCardSize(width, numColumns));
 
   const { dictionary, languageId } = useContext(LanguageContext);
+  const listBottom = useListBottomPadding();
 
-  // State for expanded/collapsed order cards
+  const logsUrl = domain ? `https://${domain}/api/v1/admin/getOrderLogs` : null;
+
+  // `isOpen` holds the collapsed cards (cards start expanded).
   const [isOpen, setOpenState] = useState([]);
-  // Memoize toggleContent to prevent unnecessary re-renders
   const toggleContent = useCallback((value) => {
-    setOpenState(prev => {
-      if (prev.includes(value)) {
-        return prev.filter((i) => i !== value);
-      } else {
-        return [...prev, value];
-      }
-    });
+    setOpenState(prev => (prev.includes(value) ? prev.filter((i) => i !== value) : [...prev, value]));
   }, []);
 
-  const apiOptions = useCallback(() => {
-    setOptions({
-      url_getOrdersLogs: `https://${domain}/api/v1/admin/getOrderLogs`,
-      url_checkOrderStatus: `https://${domain}/api/v1/admin/checkOrderStatus`,
-    });
-    setOptionsIsLoaded(true);
-  }, [domain]);
+  const ordersRef = useRef(orders);
+  ordersRef.current = orders;
+  const loadingMoreRef = useRef(false);
+  const hasMoreRef = useRef(true);
+  hasMoreRef.current = hasMore;
+  // Each first-page load gets an id; a response for an older one (filters or
+  // language changed meanwhile) is dropped.
+  const requestIdRef = useRef(0);
+  // What the current list was loaded for, and when.
+  const loadedRef = useRef({ key: null, at: 0 });
 
-  const handleApplyFilters = useCallback((newFilters) => {
-    setFilters(newFilters);
-    setOrders([]);
-    setHasMore(true);
-    clearOrderDetails(); // Only clear details on filter change (true reset)
-    fetchAcceptedOrders(newFilters, true);
-  }, []);
+  const queryKey = JSON.stringify([logsUrl, branchid, languageId, orderType, filters]);
 
-  const fetchAcceptedOrders = async (appliedFilters = filters, reset = false) => {
-    if (!user || !options.url_getOrdersLogs) return;
-    // Do NOT clearOrderDetails here; only do it in handleApplyFilters or initial load
+  /**
+   * Loads one page. The list shows as soon as it arrives; each card loads its
+   * cart on its own (it has its own spinner), so the screen never waits for
+   * all carts.
+   */
+  const fetchPage = useCallback(async ({ reset }) => {
+    if (!user || !logsUrl || !branchid) return;
+
+    const requestId = reset ? ++requestIdRef.current : requestIdRef.current;
+    const page = reset ? 0 : Math.ceil(ordersRef.current.length / PAGE_SIZE);
 
     try {
-      if (!reset) setLoadingMore(true); // Show loader for infinite scroll
-
-      const requestFilters = {
-        status: { exact: appliedFilters.orderStatus },
-        type: { exact: orderType.toString() },
-        branchid: { exact: branchid.toString() },
-      };
-
-      if (appliedFilters.startDate) {
-        const startDate = new Date(appliedFilters.startDate);
-        startDate.setHours(0, 0, 0, 0);
-
-        const endDate = appliedFilters.endDate
-          ? new Date(appliedFilters.endDate)
-          : new Date(appliedFilters.startDate);
-
-        endDate.setHours(23, 59, 59, 999);
-
-        requestFilters.created_at = {
-          min: startDate.toISOString().replace('T', ' ').replace('.000Z', ''),
-          max: endDate.toISOString().replace('T', ' ').replace('.000Z', '')
-        };
-      }
-
-      const requestBody = {
+      const resp = await axiosInstance.post(logsUrl, {
         Languageid: languageId,
-        Pagination: {
-          limit: reset ? 10 : 3,
-          page: reset ? 0 : Math.floor(orders.length / 3)
-        },
-        Filters: requestFilters
-      };
+        Pagination: { limit: PAGE_SIZE, page },
+        Filters: buildRequestFilters(filters, orderType, branchid),
+      });
+      if (requestId !== requestIdRef.current) return;
 
-      const resp = await axiosInstance.post(options.url_getOrdersLogs, requestBody);
-
-      const newData = resp.data.data;
-      const feesData = resp.data.fees;
-
-      // Filter out duplicates
-      const merged = reset ? newData : [...orders, ...newData];
+      const body = resp.data?.data;
+      const newData = Array.isArray(body) ? body : (body?.data || []);
+      const merged = reset ? newData : [...ordersRef.current, ...newData];
       const uniqueData = Array.from(new Map(merged.map(order => [order.id, order])).values());
 
+      setOrders(uniqueData);
+      setHasMore(newData.length === PAGE_SIZE);
+      setFees(resp.data?.fees ?? body?.fees ?? []);
+      setCurrency(resp.data?.currency ?? body?.currency ?? "");
       if (reset) {
-        setOrders(uniqueData);
-        setHasMore(uniqueData.length === 10);
-      } else {
-        setOrders(uniqueData);
-        setHasMore(newData.length === 3);
+        loadedRef.current = { key: queryKey, at: Date.now() };
+        pruneOrderDetails(uniqueData.map(order => order.id));
       }
 
-      // Fetch details for orders
-      if (uniqueData && uniqueData.length > 0) {
-        if (reset) {
-          // On initial load, fetch details for all orders
-          const orderIds = uniqueData.map(order => order.id);
-          try {
-            await fetchBatchOrderDetails(orderIds, true);
-            setLoading(prev => prev);
-          } catch (error) {
-            console.log('Initial load: error fetching order details:', error);
-          }
-        } else {
-          // On infinite scroll, only fetch details for new orders
-          const existingOrderIds = orders.map(order => order.id);
-          const newOrderIds = uniqueData
-            .map(order => order.id)
-            .filter(id => !existingOrderIds.includes(id));
-
-          if (newOrderIds.length > 0) {
-            try {
-              await fetchBatchOrderDetails(newOrderIds, true);
-              // Loader turns off ONLY after details are loaded for new orders
-              setLoadingMore(false);
-            } catch (error) {
-              console.log('Infinite scroll: error fetching order details:', error);
-              setLoadingMore(false);
-            }
-          } else {
-            setLoadingMore(false);
-            console.log(' Infinite scroll: no new orders to fetch details for');
-          }
-        }
-      } else {
-        setLoadingMore(false);
-        console.log(' No orders to fetch details for');
+      // Not awaited: carts fill in card by card.
+      const newIds = newData.map(order => order.id);
+      if (newIds.length > 0) {
+        fetchBatchOrderDetails(newIds, false, false);
       }
-
-      setFees(feesData);
-      setCurrency(resp.data.currency);
     } catch (error) {
-      // Suppress NETWORK_ERROR toast: do nothing, no log, no UI
-      if (
-        (error.type === 'NETWORK_ERROR') ||
-        (!error.response && (error.code === 'ERR_NETWORK' || (error.message && error.message.toLowerCase().includes('network'))))
-      ) {
-        // Do nothing: fully silent
-      } else {
-        console.log('Error fetching accepted orders:', error);
-        const statusCode = error?.status || 'Unknown';
-        console.log('Status code accepted orders:', statusCode);
+      if (__DEV__) {
+        console.log('[OrdersListBase] Failed to load order logs:', error?.type || error?.message);
       }
-      if (intervalRef.current) {
-        clearInterval(intervalRef.current);
-      }
-      setLoadingMore(false);
     } finally {
-      setLoading(false);
-      // setLoadingMore(false); // Loader turns off ONLY after details are loaded (now handled above)
+      if (requestId === requestIdRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
-  };
+  }, [user, logsUrl, branchid, languageId, filters, orderType, queryKey, fetchBatchOrderDetails, pruneOrderDetails]);
 
+  // Load when the tab is shown: right away if the filters, language or branch
+  // changed, otherwise only if the list is older than REFRESH_AFTER_MS.
   useFocusEffect(
-    React.useCallback(() => {
-      fetchAcceptedOrders(filters, true);
-      return () => { };
-    }, [options, branchid, languageId, filters])
+    useCallback(() => {
+      const { key, at } = loadedRef.current;
+      const changed = key !== queryKey;
+      if (!changed && Date.now() - at < REFRESH_AFTER_MS) return undefined;
+
+      if (changed) {
+        setLoading(true);
+        setOrders([]);
+        setOpenState([]);
+        setHasMore(true);
+        // Carts are cached per order (useOrderDetails drops them itself when
+        // the language changes), so a filter change doesn't reload them.
+      }
+      fetchPage({ reset: true });
+      return undefined;
+    }, [queryKey, fetchPage])
   );
 
-  useEffect(() => {
-    if (domain && branchid) {
-      apiOptions();
-    } else if (domain || branchid) {
-      setOptionsIsLoaded(false);
-      setOrders([]);
+  const handleRefresh = useCallback(() => {
+    setRefreshing(true);
+    fetchPage({ reset: true });
+  }, [fetchPage]);
+
+  // New filters load through the focus effect above; applying the same
+  // filters again just refreshes.
+  const filtersRef = useRef(filters);
+  filtersRef.current = filters;
+  const handleApplyFilters = useCallback((newFilters) => {
+    if (JSON.stringify(newFilters) === JSON.stringify(filtersRef.current)) {
+      handleRefresh();
+      return;
     }
-  }, [domain, branchid, apiOptions]);
+    setFilters(newFilters);
+  }, [handleRefresh]);
 
   // Update layout on dimension change
   useEffect(() => {
@@ -250,23 +222,23 @@ export const OrdersListBase = ({ orderType }) => {
     return () => subscription?.remove();
   }, []);
 
-  const debounceRef = useRef(null);
-
-  const handleEndReached = () => {
-    // Prevent runaway/infinite fetches
-    if (loadingMore || !hasMore) return;
-    if (debounceRef.current) {
-      clearTimeout(debounceRef.current);
+  const handleEndReached = useCallback(async () => {
+    if (loading || loadingMoreRef.current || !hasMoreRef.current || ordersRef.current.length === 0) return;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    try {
+      await fetchPage({ reset: false });
+    } finally {
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
     }
-    debounceRef.current = setTimeout(() => {
-      fetchAcceptedOrders();
-    }, 500); // 0.5 წამი
-  };
+  }, [loading, fetchPage]);
 
-  // Remove memoization: always re-render for fresh orderDetails
-  const RenderEnteredOrdersList = ({ item, toggleContent, isOpen, dictionary, currency, fees, orderDetailsData, isOrderDetailsLoading }) => {
-    // Zapio delivery stores its tracking URL in zapio_delivery_data, Deliveron in deliveron_data.
-    const trackLink = [getOrderTrackLink(item)];
+  // A plain render function: a component declared in here would be a new type
+  // on every render and remount every card each time a cart arrived.
+  // Final and in-between statuses as a coloured chip. (The old card called
+  // everything that was not "prepared" cancelled.)
+  const renderOrderCard = ({ item, orderDetailsData, isOrderDetailsLoading }) => {
     const additionalFees = parseFloat(item.service_fee) / 100;
     const feeData = JSON.parse(item.fees_details || '{}');
     const feesDetails = fees?.reduce((acc, fee) => {
@@ -285,183 +257,102 @@ export const OrdersListBase = ({ orderType }) => {
         width: width / numColumns - (numColumns > 1 ? 15 : 30),
         marginHorizontal: 5
       }}>
-        <Card style={styles.card}>
-          <TouchableOpacity onPress={() => toggleContent(item.id)}>
-            <Card.Content style={styles.head}>
-              <Text variant="headlineMedium" style={styles.header}>
-                <MaterialCommunityIcons
-                  name="music-accidental-sharp"
-                  style={styles.leftIcon}
-                />
-                {item.id}
-              </Text>
-              <Text style={styles.takeAway}>
-                {item.take_away === 1 ? "(" + dictionary["orders.takeAway"] + ")" : ""}
-              </Text>
-              <Text variant="headlineMedium" style={styles.header}>
-                <SimpleLineIcons
-                  name={isOpen.includes(item.id) ? "arrow-up" : "arrow-down"}
-                  style={styles.rightIcon}
-                />
-              </Text>
-            </Card.Content>
-          </TouchableOpacity>
-
-          {!isOpen.includes(item.id) ? (
-            <Card.Content>
-              <Text variant="titleSmall" style={styles.title}>
-                {dictionary["orders.status"]}: {item.status === 2 ? dictionary["filter.prepared"] : dictionary["filter.cancelled"]}
-              </Text>
-              <Text variant="titleSmall" style={styles.title} numberOfLines={2} ellipsizeMode="tail">
-                {dictionary["orders.fName"]}: {item.firstname} {item.lastname}
-              </Text>
-              <Text variant="titleSmall" style={styles.title}>
-                {dictionary["orders.phone"]}: {item.phone_number}
-              </Text>
-              {trackLink[0] && (
-                <TouchableOpacity onPress={() => openURLInBrowser(trackLink[0].toString())}>
-                  <Text variant="titleSmall" style={styles.title}>
-                    {"Tracking link:"} <Text style={[styles.title, { color: '#3490dc' }]}>{trackLink[0]}</Text>
-                  </Text>
-                </TouchableOpacity>
-              )}
-              {item.delivery_scheduled && (
-                <Text variant="titleSmall" style={styles.title} numberOfLines={2} ellipsizeMode="tail">
-                  {dictionary["orders.scheduledDeliveryTime"]}: {item.delivery_scheduled}
-                </Text>
-              )}
-              {item.comment && (
-                <Text variant="titleSmall" style={styles.title} numberOfLines={2} ellipsizeMode="tail">
-                  {dictionary["orders.comment"]}: {item.comment}
-                </Text>
-              )}
-              <Text variant="titleSmall" style={styles.title} numberOfLines={2} ellipsizeMode="tail">
-                {dictionary["orders.paymentMethod"]}: {item.payment_type}
-              </Text>
-
-              <Divider />
-
-              {/* Prevent flicker: only show loader if details are not loaded AND batch is still loading */}
-              {showLoader ? (
-                <View style={{ padding: 20, alignItems: 'center' }}>
-                  <ActivityIndicator size="small" color="#0000ff" />
-                  <Text style={{ marginTop: 8, color: '#666' }}>Loading order details...</Text>
-                </View>
-              ) : detailsLoaded ? (
-                <OrdersDetail orderId={item.id} orderData={orderDetailsData} />
-              ) : (
-                <View style={{ padding: 20, alignItems: 'center' }}>
-                  <Text style={{ color: 'red' }}>Order details not found</Text>
-                </View>
-              )}
-
-              <Divider />
-
-              <Text variant="titleMedium" style={styles.title}>
-                {dictionary["orders.initialPrice"]}: {item.real_price} {currency}
-              </Text>
-              <Text variant="titleMedium" style={styles.title}>
-                {dictionary["orders.discountedPrice"]}: {item.price} {currency}
-              </Text>
-              <Text variant="titleMedium" style={styles.title}>
-                {dictionary["orders.table"]}: {item.table_number}
-              </Text>
-              {feesDetails?.length > 0 && (
-                <View>
-                  <Text variant="titleMedium" style={styles.title}>
-                    {dictionary["orders.additionalFees"]}: {additionalFees} {currency}
-                  </Text>
-                  <View style={styles.feeDetailsContainer}>
-                    {feesDetails.map((fee, index) => (
-                      <Text key={index} style={styles.feeDetailText}>
-                        {fee} {currency}
-                      </Text>
-                    ))}
-                  </View>
-                </View>
-              )}
-              <Text variant="titleMedium" style={styles.title}>
-                {dictionary["orders.totalcost"]}: {item.total_cost} {currency}
-              </Text>
-            </Card.Content>
-          ) : null}
-        </Card>
+        <OrderCardFrame
+          item={item}
+          currency={currency}
+          fees={fees}
+          kind={orderType === 1 ? "qr" : "online"}
+          isOpen={!isOpen.includes(item.id)}
+          onToggle={toggleContent}
+          waitAlert={false}
+          timeMode="date"
+          showTimeline
+          statusChip={orderStatusChip(item.status, dictionary)}
+          orderData={orderDetailsData || []}
+          detailsLoading={showLoader}
+        />
       </View>
     );
   };
 
-  // Always pass fresh orderDetailsData and isOrderDetailsLoading
   const renderItem = useCallback(({ item }) => {
     const orderIdStr = String(item.id);
-    const orderDetailsData = getOrderDetails(orderIdStr);
-    const isOrderDetailsLoading = isOrderLoading(orderIdStr);
+    return renderOrderCard({
+      item,
+      orderDetailsData: getOrderDetails(orderIdStr),
+      isOrderDetailsLoading: isOrderLoading(orderIdStr),
+    });
+    // renderOrderCard reads the values listed here
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [toggleContent, isOpen, dictionary, currency, fees, getOrderDetails, isOrderLoading, width, numColumns]);
+
+  if (loading && orders.length === 0) {
     return (
-      <RenderEnteredOrdersList
-        item={item}
-        toggleContent={toggleContent}
-        isOpen={isOpen}
-        dictionary={dictionary}
-        currency={currency}
-        fees={fees}
-        orderDetailsData={orderDetailsData}
-        isOrderDetailsLoading={isOrderDetailsLoading}
-      />
+      <View style={{ flex: 1, width: "100%" }}>
+        <View style={{ padding: 10 }}>
+          <OrdersFilters onApplyFilters={handleApplyFilters} filters={filters} />
+        </View>
+        <View style={styles.centered}>
+          <ActivityIndicator size="large" color="#0000ff" />
+        </View>
+      </View>
     );
-  }, [toggleContent, isOpen, dictionary, currency, fees, getOrderDetails, isOrderLoading]);
-
-  const getItemLayout = useCallback((data, index) => ({
-    length: cardSize,
-    offset: cardSize * index,
-    index,
-  }), [cardSize]);
-
-  // Show main loader only for initial load
-  if (loading) {
-    return <Loader show={true} />;
   }
 
   return (
     <View style={{ flex: 1, width: "100%" }}>
-      {loadingOptions ? <Loader /> : null}
 
       <View style={{ padding: 10 }}>
         <OrdersFilters onApplyFilters={handleApplyFilters} filters={filters} />
       </View>
 
       <View style={{ flex: 1, width: "100%" }}>
-        {orders.length === 0 ? (
-          <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
-            <ActivityIndicator size="large" color="#0000ff" />
-            <Text style={{ marginTop: 12, color: '#666' }}>Loading orders...</Text>
-          </View>
-        ) : (
-          <FlatGrid
-            key={`flat-grid-${numColumns}`}
-            adjustGridToStyles={true}
-            itemDimension={cardSize}
-            spacing={10}
-            data={orders}
-            keyExtractor={(item, index) => `${item.id}-${index + 1}`}
-            renderItem={renderItem}
-            getItemLayout={getItemLayout}
-            itemContainerStyle={{ justifyContent: 'space-between' }}
-            style={{ flex: 1, width: "100%" }}
-            onEndReached={handleEndReached}
-            onEndReachedThreshold={0.5}
-            ListFooterComponent={
-              loadingMore ? <ActivityIndicator size="large" color="#0000ff" /> : null
-            }
-            removeClippedSubviews={true}
-            initialNumToRender={10}
-            windowSize={21}
-          />
-        )}
+        <FlatGrid
+          key={`flat-grid-${numColumns}`}
+          adjustGridToStyles={true}
+          itemDimension={cardSize}
+          spacing={10}
+          data={orders}
+          keyExtractor={keyExtractor}
+          renderItem={renderItem}
+          itemContainerStyle={{ justifyContent: 'space-between' }}
+          style={{ flex: 1, width: "100%" }}
+          contentContainerStyle={{ paddingBottom: listBottom }}
+          onEndReached={handleEndReached}
+          onEndReachedThreshold={0.5}
+          refreshing={refreshing}
+          onRefresh={handleRefresh}
+          ListEmptyComponent={
+            <View style={styles.centered}>
+              <Text style={styles.emptyText}>{dictionary["orders.noOrders"] || "No orders"}</Text>
+            </View>
+          }
+          ListFooterComponent={
+            loadingMore ? <ActivityIndicator size="large" color="#0000ff" style={styles.footerLoader} /> : null
+          }
+          removeClippedSubviews={true}
+          initialNumToRender={6}
+          windowSize={11}
+        />
       </View>
     </View>
   );
 };
 
 const styles = StyleSheet.create({
+  centered: {
+    flex: 1,
+    paddingVertical: 40,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  emptyText: {
+    fontSize: 15,
+    color: '#666',
+  },
+  footerLoader: {
+    marginVertical: 16,
+  },
   container: {
     flex: 1,
     justifyContent: "flex-start",

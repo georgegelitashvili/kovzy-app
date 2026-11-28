@@ -1,5 +1,7 @@
 import React, { useContext, useState } from "react";
 import { StyleSheet, View } from "react-native";
+import { Text } from "react-native-paper";
+import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
 import { Card } from "react-native-paper";
 import { LanguageContext } from "../Language";
 import OrdersModalMoreActions from "../modal/OrdersModalMoreActions";
@@ -17,6 +19,7 @@ export default function OrderCardActions({
   showSchedule = false,
   showDelay = false,
   loading = false,
+  rejectRestricted = false,
 }) {
   const { dictionary } = useContext(LanguageContext);
   const [moreActionsVisible, setMoreActionsVisible] = useState(false);
@@ -40,6 +43,7 @@ export default function OrderCardActions({
                 }}
               />
 
+              {!rejectRestricted && (
               <OrderActionLabelButton
                 variant="reject"
                 label={rejectLabel || dictionary["orders.reject"] || "Reject"}
@@ -51,6 +55,7 @@ export default function OrderCardActions({
                   onReject?.();
                 }}
               />
+              )}
 
               {hasMoreActions ? (
                 <OrderActionLabelButton
@@ -67,6 +72,15 @@ export default function OrderCardActions({
             </>
           )}
         </OrderActionRow>
+
+        {rejectRestricted && (
+          <View style={styles.restrictedNote}>
+            <MaterialCommunityIcons name="lock-outline" size={14} color="#5f6368" />
+            <Text style={styles.restrictedText}>
+              {dictionary["orders.rejectOnlyInAdmin"] || "Orders can be rejected only from the admin panel."}
+            </Text>
+          </View>
+        )}
 
         <OrdersModalMoreActions
           visible={moreActionsVisible && hasMoreActions}
@@ -85,6 +99,18 @@ export default function OrderCardActions({
 }
 
 const styles = StyleSheet.create({
+  restrictedNote: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginTop: 8,
+  },
+  restrictedText: {
+    flexShrink: 1,
+    fontSize: 12,
+    lineHeight: 16,
+    color: "#5f6368",
+  },
   actions: {
     width: "100%",
     paddingHorizontal: 0,

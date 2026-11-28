@@ -1,21 +1,18 @@
-import React, { useState, useEffect, useCallback, createContext, useContext, memo, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useContext, useRef } from "react";
 import {
   StyleSheet,
   Dimensions,
   View,
   TouchableOpacity,
   Linking,
-  Alert,
   RefreshControl,
   FlatList
 } from "react-native";
-import { useFocusEffect } from "@react-navigation/native";
+import { useIsFocused } from "@react-navigation/native";
+import useOrderPolling from "../../hooks/useOrderPolling";
 import { Text, Divider, Card } from "react-native-paper";
-import { FlatGrid } from "react-native-super-grid";
-import {
-  MaterialCommunityIcons,
-  SimpleLineIcons,
-} from "@expo/vector-icons";
+import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
+import SimpleLineIcons from "@expo/vector-icons/SimpleLineIcons";
 
 import { AuthContext } from "../../context/AuthProvider";
 
@@ -25,31 +22,38 @@ import axiosInstance from "../../apiConfig/apiRequests";
 import { getOrderTrackLink } from "../../utils/orderActionResponse";
 import OrdersDetail from "../OrdersDetail";
 import OrdersModal from "../modal/OrdersModal";
-import printRows from "../../PrintRows";
 import { useOrderDetails } from "../../hooks/useOrderDetails";
 import eventEmitter from "../../utils/EventEmitter";
 import OrderCardActions from "./OrderCardActions";
+import OrderCardFrame, { orderStatusChip } from "./OrderCardFrame";
+import useListBottomPadding from "../../utils/useListBottomPadding";
+import useRevealOrder from "../../hooks/useRevealOrder";
+import useShowAcceptedOrder from "../../hooks/useShowAcceptedOrder";
+import { useHideReject } from "../../utils/rejectButtonSetting";
+import { ORDER_CLOSED_EVENT } from "../../utils/orderEvents";
 
 // This will be replaced with a dynamic calculation based on screen size
-const initialWidth = Dimensions.get("window").width;
 const getColumnsByScreenSize = (screenWidth) => {
   if (screenWidth < 600) return 1; // Mobile phones
   if (screenWidth < 960) return 2; // Tablets
   return 3; // Larger screens
 };
 
-const initialColumns = getColumnsByScreenSize(initialWidth);
-const getCardSize = (width, columns) => width / columns - (columns > 1 ? 15 : 30);
+
+const PAGE_SIZE = 12;
+const ACCEPTED_POLL_INTERVAL = 20000;
+const keyExtractor = (item) => (item && item.id ? item.id.toString() : '');
 
 export const AcceptedOrdersList = () => {
-  const { domain, branchid, setUser, user, deleteItem, setIsDataSet, intervalId } = useContext(AuthContext);
+  const { domain, branchid, user } = useContext(AuthContext);
   const [orders, setOrders] = useState([]);
+  // App setting: Reject hidden on this device (orders are rejected in the admin panel).
+  const rejectRestricted = useHideReject();
   const [fees, setFees] = useState([]);
   const [currency, setCurrency] = useState("");
 
   // Use the custom hook for order details management
   const {
-    orderDetails,
     loadingDetails,
     fetchBatchOrderDetails,
     fetchOrderDetailsLazy,
@@ -58,6 +62,9 @@ export const AcceptedOrdersList = () => {
   } = useOrderDetails();
 
   const [page, setPage] = useState(0);
+  // Bumped after every fetch, so a just-accepted order can be looked for in fresh data.
+  const [fetchSeq, setFetchSeq] = useState(0);
+  const lastFetchAtRef = useRef(0);
   const [options, setOptions] = useState({
     url_getAcceptedOrders: "",
     url_deliveronStatus: "",
@@ -65,8 +72,7 @@ export const AcceptedOrdersList = () => {
     url_orderPrepared: "",
     url_rejectOrder: "",
   }); // api options
-  const [optionsIsLoaded, setOptionsIsLoaded] = useState(false);
-  const [deliveronOptions, setDeliveronOptions] = useState({});
+  const [deliveronOptions] = useState({});
   const [isDeliveronOptions, setIsDeliveronOptions] = useState(false);
   const [deliveron, setDeliveron] = useState([]);
   const [visible, setVisible] = useState(false);
@@ -77,9 +83,9 @@ export const AcceptedOrdersList = () => {
   const [loadingOptions, setLoadingOptions] = useState(false);
   const [width, setWidth] = useState(Dimensions.get('window').width);
   const [numColumns, setNumColumns] = useState(getColumnsByScreenSize(width));
-  const [cardSize, setCardSize] = useState(getCardSize(width, numColumns));
 
   const { dictionary, languageId } = useContext(LanguageContext);
+  const listBottom = useListBottomPadding();
 
   const increment = () => { setPage(page + 1); setLoading(true) };
   const decrement = () => { setPage(page - 1); setLoading(true) };
@@ -104,7 +110,6 @@ export const AcceptedOrdersList = () => {
       const columns = getColumnsByScreenSize(newWidth);
       setWidth(newWidth);
       setNumColumns(columns);
-      setCardSize(getCardSize(newWidth, columns));
     };
 
     const subscription = Dimensions.addEventListener('change', updateLayout);
@@ -119,7 +124,6 @@ export const AcceptedOrdersList = () => {
       url_orderPrepared: `https://${domain}/api/v1/admin/orderPrepared`,
       url_rejectOrder: `https://${domain}/api/v1/admin/rejectOrder`,
     });
-    setOptionsIsLoaded(true);
   }, [domain]);
 
   const showModal = (type) => {
@@ -128,7 +132,7 @@ export const AcceptedOrdersList = () => {
   };
 
   const fetchAcceptedOrders = useCallback(async () => {
-    setOptionsIsLoaded(true);
+    const startedAt = Date.now();
     try {
       if (!user || !options.url_getAcceptedOrders) {
         return null;
@@ -136,7 +140,7 @@ export const AcceptedOrdersList = () => {
 
       const resp = await axiosInstance.post(options.url_getAcceptedOrders, JSON.stringify({
         Pagination: {
-          limit: 12,
+          limit: PAGE_SIZE,
           page: page
         },
         Languageid: languageId,
@@ -146,6 +150,8 @@ export const AcceptedOrdersList = () => {
       const data = resp.data.data;
       const feesData = resp.data.fees;
       setOrders(data);
+      lastFetchAtRef.current = startedAt; // when this data was asked for
+      setFetchSeq((n) => n + 1);
       setFees(feesData);
       setCurrency(resp.data.currency);
       
@@ -159,11 +165,11 @@ export const AcceptedOrdersList = () => {
       console.log('Error fetching accepted orders full:', error);
       const statusCode = error?.status || 'Unknown';
       console.log('Status code accepted orders:', statusCode);
-      clearInterval(intervalId);
+      return false; // polling backs off on failure
     } finally {
       setLoading(false);
     }
-  }, [user, options.url_getAcceptedOrders, page, languageId, branchid, intervalId, fetchBatchOrderDetails]);
+  }, [user, options.url_getAcceptedOrders, page, languageId, branchid, fetchBatchOrderDetails]);
 
   const onChangeModalState = useCallback((newState) => {
     setVisible(newState);
@@ -180,7 +186,6 @@ export const AcceptedOrdersList = () => {
     if (domain && branchid) {
       apiOptions();
     } else if (domain || branchid) {
-      setOptionsIsLoaded(false);
       setOrders([]);
       // Clear order details cache when switching domains/branches
       clearOrderDetails();
@@ -202,13 +207,27 @@ export const AcceptedOrdersList = () => {
     };
   }, [domain, branchid, apiOptions, clearOrderDetails]);
   
-  // Optimize useFocusEffect to prevent excessive API calls
-  const fetchOrdersCallback = React.useCallback(() => {
-    fetchAcceptedOrders();
-    return () => {};
-  }, [fetchAcceptedOrders]);
+  // Auto refresh while this tab is on screen: a courier gets assigned, the
+  // tracking link appears, orders are finished on another device. Paused on
+  // other tabs/screens and in the background; a push refreshes at once.
+  const isFocused = useIsFocused();
+  const refreshAccepted = useOrderPolling(fetchAcceptedOrders, {
+    enabled: isFocused && Boolean(user) && Boolean(options.url_getAcceptedOrders),
+    interval: ACCEPTED_POLL_INTERVAL,
+  });
+  // Another page (or language/branch): load it at once.
+  useEffect(() => {
+    refreshAccepted();
+  }, [page, languageId, branchid, refreshAccepted]);
 
-  useFocusEffect(fetchOrdersCallback);
+  // Finished / rejected in a popup: off the list at once, then reload.
+  useEffect(() => {
+    const id = eventEmitter.addEventListener(ORDER_CLOSED_EVENT, ({ orderId } = {}) => {
+      setOrders((prev) => (prev || []).filter((o) => String(o.id) !== String(orderId)));
+      refreshAccepted();
+    });
+    return () => eventEmitter.removeEventListener(id);
+  }, [refreshAccepted]);
 
   useEffect(() => {
     if (itemId) {
@@ -231,18 +250,11 @@ export const AcceptedOrdersList = () => {
     }
   }, [isDeliveronOptions]);
 
-  const openURLInBrowser = async (url) => {
-    const supported = await Linking.canOpenURL(url);
-
-    if (supported) {
-      await Linking.openURL(url);
-    } else {
-      Alert.alert(`Don't know how to open this URL: ${url}`);
-    }
-  };
-
   // Memoize the order item renderer to prevent unnecessary re-renders
-  const RenderEnteredOrdersList = React.memo(({ item }) => {
+  // A plain render function, not a component declared inside this one: a
+  // component created here would be a new type every render and remount
+  // every card.
+  const renderAcceptedOrder = ({ item }) => {
     // Zapio delivery stores its tracking URL in zapio_delivery_data, Deliveron in deliveron_data.
     const trackLink = [getOrderTrackLink(item)];
 
@@ -262,122 +274,64 @@ export const AcceptedOrdersList = () => {
         width: width / numColumns - (numColumns > 1 ? 15 : 30),
         marginHorizontal: 5
       }}>
-        <Card key={item.id} style={styles.card}>
-          <TouchableOpacity onPress={() => toggleContent(item.id)}>
-            <Card.Content style={styles.head}>
-              <Text variant="headlineMedium" style={styles.header}>
-                <MaterialCommunityIcons
-                  name="music-accidental-sharp"
-                  style={styles.leftIcon}
-                />
-                {item.id}
-              </Text>
-              <Text style={styles.takeAway}>{item.take_away === 1 ? "(" + dictionary["orders.takeAway"] + ")" : ""}</Text>
-              <Text variant="headlineMedium" style={styles.header}>
-                <SimpleLineIcons
-                  name={!isOpen.includes(item.id) ? "arrow-up" : "arrow-down"}
-                  style={styles.rightIcon}
-                />
-              </Text>
-            </Card.Content>
-          </TouchableOpacity>
-          {!isOpen.includes(item.id) ? (
-            <Card.Content>
-              <Text variant="titleSmall" style={styles.title}>
-                {dictionary["orders.status"]}: {dictionary["orders.pending"]}
-              </Text>
-
-              <Text variant="titleSmall" style={styles.title} numberOfLines={2} ellipsizeMode="tail">
-                {dictionary["orders.fName"]}: {item.firstname} {item.lastname}
-              </Text>
-
-              <Text variant="titleSmall" style={styles.title}>
-                {dictionary["orders.phone"]}: {item.phone_number}
-              </Text>
-
-              <Text variant="titleSmall" style={styles.title} numberOfLines={2} ellipsizeMode="tail">
-                {dictionary["orders.address"]}: {item.address}
-              </Text>
-
-              {trackLink[0] ? (
-                <TouchableOpacity onPress={() => openURLInBrowser(trackLink[0].toString())}>
-                  <Text variant="titleSmall" style={styles.title}>
-                    {"Tracking link:"} <Text style={[styles.title, { color: '#3490dc' }]}>{trackLink[0]}</Text>
-                  </Text>
-                </TouchableOpacity>
-              ) : null}
-
-              {item.delivery_scheduled ? (
-                <Text variant="titleSmall" style={styles.title} numberOfLines={2} ellipsizeMode="tail">
-                  {dictionary["orders.scheduledDeliveryTime"]}: {item.delivery_scheduled}
-                </Text>
-              ) : null}
-
-              {item.comment ? (
-                <Text variant="titleSmall" style={styles.title}>
-                  {dictionary["orders.comment"]}: {item.comment}
-                </Text>
-              ) : null}
-
-              <Text variant="titleSmall" style={styles.title} numberOfLines={2} ellipsizeMode="tail">
-                {dictionary["orders.paymentMethod"]}: {item.payment_type}
-              </Text>
-
-              <Divider />
-                <OrdersDetail orderId={item.id} orderData={getOrderDetails(item.id) || []} />
-              <Divider />
-
-              <Text variant="titleMedium" style={styles.title}> {dictionary["orders.initialPrice"]}: {item.real_price} {currency}</Text>
-
-              <Text variant="titleMedium" style={styles.title}> {dictionary["orders.discountedPrice"]}: {item.price} {currency}</Text>
-
-              <Text variant="titleMedium" style={styles.title}> {dictionary["orders.deliveryPrice"]}: {deliveryPrice} {currency}</Text>
-
-              {feesDetails?.length > 0 && (
-                <View>
-                  <Text variant="titleMedium" style={styles.title}>
-                    {dictionary["orders.additionalFees"]}: {additionalFees} {currency}
-                  </Text>
-                  <View style={styles.feeDetailsContainer}>
-                    {feesDetails.map((fee, index) => (
-                      <Text key={index} style={styles.feeDetailText}>
-                        {fee} {currency}
-                      </Text>
-                    ))}
-                  </View>
-                </View>
-              )}
-
-              <Text variant="titleMedium" style={styles.title}>
-                {dictionary["orders.totalcost"]}: {item.total_cost} {currency}
-              </Text>
-
-              <OrderCardActions
-                acceptLabel={dictionary["orders.finish"] || dictionary["orders.accept"]}
-                onAccept={() => {
-                  setItemId(item.id);
-                  showModal("status");
-                }}
-                onReject={() => {
-                  setItemId(item.id);
-                  showModal("reject");
-                }}
-              />
-
-            </Card.Content>
-          ) : null}
-        </Card>
+        <OrderCardFrame
+          item={item}
+          highlighted={highlightIds.includes(item.id)}
+          currency={currency}
+          fees={fees}
+          isOpen={!isOpen.includes(item.id)}
+          onToggle={toggleContent}
+          statusChip={orderStatusChip(item.status ?? 1, dictionary)}
+          waitAlert={false}
+          orderData={getOrderDetails(item.id) || []}
+          trackLink={trackLink[0]}
+          liveTracking
+        >
+          <OrderCardActions
+            rejectRestricted={rejectRestricted}
+            acceptLabel={dictionary["orders.finish"] || dictionary["orders.accept"]}
+            onAccept={() => {
+              setItemId(item.id);
+              showModal("status");
+            }}
+            onReject={() => {
+              setItemId(item.id);
+              showModal("reject");
+            }}
+          />
+        </OrderCardFrame>
       </View>
-    );  }, (prevProps, nextProps) => {
-      return prevProps.item.id === nextProps.item.id &&
-             JSON.stringify(prevProps.item) === JSON.stringify(nextProps.item);
-    });
+    );
+  };
 
-  const getItemLayout = useCallback((data, index) => ({
-    length: cardSize,
-    offset: cardSize * index,
-    index,
-  }), [cardSize]);
+  // A page shorter than the page size is the last one.
+  const isLastPage = (orders?.length || 0) < PAGE_SIZE;
+
+  // Just accepted (from New/Planned): find the order here, expand and outline it.
+  const listRef = useRef(null);
+  const ensureOrderOpen = useCallback((id) => {
+    // An id in isOpen means the card is collapsed.
+    setOpenState((prev) => (prev.includes(id) ? prev.filter((i) => i !== id) : prev));
+  }, []);
+  const { highlightIds, revealOrder, onScrollToIndexFailed } = useRevealOrder({
+    listRef,
+    orders,
+    numColumns,
+    ensureOpen: ensureOrderOpen,
+  });
+  const goToNextPage = useCallback(() => {
+    setLoading(true);
+    setPage((p) => p + 1);
+  }, []);
+  useShowAcceptedOrder({
+    kind: "online",
+    orders,
+    fetchSeq,
+    lastFetchAt: lastFetchAtRef,
+    isLastPage,
+    goToNextPage,
+    revealOrder,
+  });
 
   return (
     <View style={styles.container}>
@@ -395,20 +349,20 @@ export const AcceptedOrdersList = () => {
           type={modalType}
           options={options}
           PendingOrders={false}
+          currency={currency}
         />
       )}
       
       <FlatList
+        ref={listRef}
+        onScrollToIndexFailed={onScrollToIndexFailed}
         key={`flat-list-${numColumns}`}
         numColumns={numColumns}
-        getItemLayout={getItemLayout}
-        itemDimension={cardSize}
         data={orders}
-        spacing={10}
-        renderItem={({ item }) => <RenderEnteredOrdersList item={item} />}
-        keyExtractor={useCallback((item) => (item && item.id ? item.id.toString() : ''), [])}
+        renderItem={renderAcceptedOrder}
+        keyExtractor={keyExtractor}
         style={{ flex: 1 }}
-        contentContainerStyle={{ paddingBottom: 20 }}
+        contentContainerStyle={{ paddingBottom: listBottom }}
         refreshControl={
           <RefreshControl refreshing={loading} onRefresh={fetchAcceptedOrders} />
         }
@@ -425,12 +379,12 @@ export const AcceptedOrdersList = () => {
             <Text style={styles.paginationText}>{page}</Text>
             <TouchableOpacity
               onPress={increment}
-              disabled={page === Math.ceil(increment)}
+              disabled={isLastPage}
             >
               <Text
                 style={[
                   styles.paginationButton,
-                  page === Math.ceil(increment) && styles.paginationButtonDisabled,
+                  isLastPage && styles.paginationButtonDisabled,
                 ]}
               >
                 {dictionary["nextPage"]}

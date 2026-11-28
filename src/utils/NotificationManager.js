@@ -4,27 +4,6 @@ import { isRunningInExpoGo } from 'expo';
 import eventEmitter from './EventEmitter';
 import Toast from '../components/generate/Toast';
 
-// Class to manage toast notifications
-class ToastNotificationManager {
-  static listeners = [];
-
-  static showToast({ type, title, subtitle, duration }) {
-    eventEmitter.emit('showToast', {
-      type: type || 'info',
-      title: title || 'Notification',
-      subtitle: subtitle || '',
-      duration: duration || (type === 'failed' ? 5000 : 3000),
-    });
-  }
-
-  static addListener(listener) {
-    this.listeners.push(listener);
-    return () => {
-      this.listeners = this.listeners.filter((l) => l !== listener);
-    };
-  }
-}
-
 // React component that displays toasts
 export const ToastManager = () => {
   const [toasts, setToasts] = useState([]);
@@ -95,7 +74,7 @@ export const ToastManager = () => {
 };
 
 const notificationManager = {
-  async initialize(options, branchid, soundRef) {
+  async initialize(options, branchid, soundRef, dictionary) {
     if (isRunningInExpoGo()) {
       console.log('Push notifications are not available in Expo Go. Use a development build to test them.');
       return;
@@ -103,13 +82,23 @@ const notificationManager = {
 
     try {
       const { default: pushNotificationManager } = await import('./PushNotificationManager');
-      await pushNotificationManager.initialize(options, branchid, soundRef);
+      await pushNotificationManager.initialize(options, branchid, soundRef, dictionary);
     } catch (error) {
       console.error('Error initializing NotificationManager:', error);
       throw error;
     }
   },
+
+  // Tell the backend which sound this device picked, so pushes received while
+  // the app is closed ring with it. No-op until initialize() has registered.
+  async updateSound() {
+    if (isRunningInExpoGo()) {
+      return;
+    }
+
+    const { default: pushNotificationManager } = await import('./PushNotificationManager');
+    await pushNotificationManager.updateSound();
+  },
 };
 
 export default notificationManager;
-export { ToastNotificationManager };

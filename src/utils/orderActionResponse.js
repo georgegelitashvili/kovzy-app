@@ -7,10 +7,10 @@
  * read from `result.status`, and a 4xx body is unwrapped by requestErrorMessage.
  */
 
-export const ORDER_ACTION_OK = 0;
+const ORDER_ACTION_OK = 0;
 // Zapio: the courier quote changed. The order was NOT accepted; the server has
 // recorded the new cost as seen, so accepting again with the same cost proceeds.
-export const ZAPIO_PRICE_CHANGED = -15;
+const ZAPIO_PRICE_CHANGED = -15;
 
 const ERROR_TYPE_KEYS = {
   zapio_quote_error: 'orders.zapioQuoteCheckFailed',
@@ -40,11 +40,37 @@ export function actionErrorMessage(result, dictionary) {
     return dictionary[key];
   }
 
+  // The server's own text is in its language (often English), not the app's:
+  // show the translated message and keep the server text for the logs.
   const serverMessage = [result?.message, result?.errormsg, result?.error].find(
     (value) => typeof value === 'string' && value.trim() !== ''
   );
+  if (serverMessage) console.log('[order action] server message:', serverMessage);
 
-  return serverMessage || dictionary?.['orders.actionFailed'] || FALLBACK_ERROR;
+  return dictionary?.['orders.actionFailed'] || FALLBACK_ERROR;
+}
+
+/**
+ * Translated text for a Deliveron reply (deliveronRecheck `data.original`).
+ * Deliveron's own text (e.g. "No active courier found") is English, so it is
+ * mapped to the app's messages and only logged.
+ */
+export function deliveronErrorMessage(original, dictionary) {
+  const raw = [original?.error, original?.message, original?.content].find(
+    (value) => typeof value === 'string' && value.trim() !== ''
+  );
+  if (raw) console.log('[deliveron] server message:', raw);
+
+  if (original?.content === 'Module is off') {
+    return dictionary?.['dv.deliveronModuleOff'] || 'Deliveron module is off';
+  }
+  const noCourier =
+    (Array.isArray(original?.content) && original.content.length === 0) ||
+    (typeof raw === 'string' && /courier|კურიერ|курьер/i.test(raw));
+  if (noCourier) {
+    return dictionary?.['dv.empty'] || 'No active courier found, please try again later.';
+  }
+  return dictionary?.['dv.orderReject'] || dictionary?.['orders.actionFailed'] || FALLBACK_ERROR;
 }
 
 /** Message for a rejected request (network error, HTTP 4xx/5xx). */
@@ -56,8 +82,11 @@ export function requestErrorMessage(error, dictionary) {
     return actionErrorMessage(result, dictionary);
   }
 
-  if (typeof error?.message === 'string' && error.message.trim() !== '') {
-    return error.message;
+  // Network / HTTP errors: the translation for the error type (no internet,
+  // timeout, server error...), never the raw axios/server text.
+  const typeKey = error?.type ? `errors.${error.type}` : null;
+  if (typeKey && dictionary?.[typeKey]) {
+    return dictionary[typeKey];
   }
   return dictionary?.['orders.actionFailed'] || FALLBACK_ERROR;
 }

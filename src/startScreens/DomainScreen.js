@@ -1,26 +1,32 @@
 import React, { useState, useEffect, useContext } from 'react';
-import { View, StyleSheet } from 'react-native';
-import Background from '../components/generate/Background';
-import Logo from '../components/generate/Logo';
-import { Button } from "react-native-paper";
-import TextField from '../components/generate/TextField';
-import { AuthContext, AuthProvider } from '../context/AuthProvider';
+import { View, Image, Pressable, StyleSheet } from 'react-native';
+import { Text } from 'react-native-paper';
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
+import { AuthContext } from '../context/AuthProvider';
 import { domainValidator } from '../helpers/domainValidator';
-import { storeData, getData, removeData } from '../helpers/storage';
+import { storeData, getData } from '../helpers/storage';
 import { LanguageContext } from "../components/Language";
+import { languageOptions, languageList } from "../components/languages";
 import useErrorDisplay from "../hooks/useErrorDisplay";
+import LanguageDropdown from "../components/generate/LanguageDropdown";
+import {
+  SignInLayout,
+  SignInField,
+  PrimaryButton,
+  signInColors as S,
+  useSignInText,
+} from "../components/signin/SignInUi";
 
 export const DomainScreen = ({ navigation }) => {
-  // All hooks must be called unconditionally and before any return
-  const { domain, setDomain, readDomain, intervalId, checkDomain, isLoading, setIsLoading, clearErrors } = useContext(AuthContext);
+  const { domain, setDomain, readDomain, checkDomain, clearErrors } = useContext(AuthContext);
+  const { dictionary, userLanguage, userLanguageChange } = useContext(LanguageContext);
+  const t = useSignInText();
   const [inputDomain, setInputDomain] = useState({ value: domain || '', error: '' });
   const [isChecking, setIsChecking] = useState(false);
-  const { dictionary } = useContext(LanguageContext);
   const { setError, clearError, errorDisplay } = useErrorDisplay({ showInline: true });
 
   // Helper to read domain from storage
   const readData = async () => {
-    // await removeData("domain");
     try {
       const value = await getData("domain");
       setDomain(value);
@@ -37,14 +43,14 @@ export const DomainScreen = ({ navigation }) => {
     const trimmedDomain = inputDomain.value.trim();
 
     if (!trimmedDomain) {
-      setError({ type: "VALIDATION_ERROR", message: dictionary?.['errors.DOMAIN_REQUIRED'] || "Domain is required" });
+      setInputDomain((prev) => ({ ...prev, error: dictionary?.['errors.DOMAIN_REQUIRED'] || "Domain is required" }));
       return;
     }
 
     // domainValidator returns a string error or empty string
     const domainError = domainValidator(trimmedDomain);
     if (domainError && typeof domainError === 'string' && domainError.length > 0) {
-      setError({ type: "VALIDATION_ERROR", message: domainError });
+      setInputDomain((prev) => ({ ...prev, error: domainError }));
       return;
     }
 
@@ -52,7 +58,7 @@ export const DomainScreen = ({ navigation }) => {
     setIsChecking(true);
     try {
       const result = await checkDomain(trimmedDomain);
-      
+
       if (!result.success) {
         const errorPayload = {
           type: result.error?.type || "WEBSITE_NOT_FOUND",
@@ -80,68 +86,118 @@ export const DomainScreen = ({ navigation }) => {
 
   useEffect(() => {
     setInputDomain({ value: domain || '', error: '' });
-    clearInterval(intervalId);
   }, [domain]);
 
   useEffect(() => {
     readData();
-    clearInterval(intervalId);
   }, []);
 
-  // No early return before hooks, all hooks above
+  const chooseLanguage = (value) => {
+    if (value && value !== userLanguage) {
+      userLanguageChange(value);
+    }
+  };
+
+  const languageLabel = languageList[userLanguage] || userLanguage;
+  const canContinue = inputDomain.value.trim() !== '' && !isChecking;
+
   return (
-    <View style={styles.screen}>
-      {errorDisplay ? (
-        <View style={styles.errorOverlay} pointerEvents="box-none">
-          {errorDisplay}
-        </View>
-      ) : null}
-      <Background>
-        <Logo />
-      <TextField
-        dense
-        label="Enter domain"
-        editable={true}
-        clearButtonMode='always'
-        value={inputDomain.value}
-        onChangeText={(text) => {
-          clearError();
-          clearErrors();
-          setInputDomain({ value: text, error: '' });
-        }}
-        error={!!inputDomain.error}
-        errorText={inputDomain.error}
-        autoCapitalize="none"
-        autoCorrect={false}
-        returnKeyType="done"
-        onSubmitEditing={onCheckPressed}
-        mode="outlined"
-      />
-      <Button
-        mode="contained"
-        textColor="white"
-        buttonColor="#000"
-        onPress={onCheckPressed}
-        disabled={!inputDomain.value.trim() || isChecking}
-        loading={isChecking}
+    <>
+      <SignInLayout
+        step={1}
+        banner={errorDisplay ? <View style={styles.banner}>{errorDisplay}</View> : null}
+        topRight={
+          <LanguageDropdown languages={languageOptions} value={userLanguage} onSelect={chooseLanguage}>
+            {({ open, openMenu }) => (
+              <Pressable
+                onPress={openMenu}
+                accessibilityRole="button"
+                accessibilityLabel={`${t("signin.language", "App language")}: ${languageLabel}`}
+                accessibilityState={{ expanded: open }}
+                style={({ pressed }) => [styles.languageButton, open && styles.languageButtonOpen, pressed && styles.pressed]}
+              >
+                <MaterialCommunityIcons name="web" size={16} color={S.ink} />
+                <Text style={styles.languageText}>{languageLabel}</Text>
+                <MaterialCommunityIcons name={open ? "chevron-up" : "chevron-down"} size={16} color={S.ink} />
+              </Pressable>
+            )}
+          </LanguageDropdown>
+        }
+        header={
+          <Image
+            source={require('../assets/kovzy-02.png')}
+            style={styles.logo}
+            resizeMode="contain"
+            accessibilityLabel="Kovzy"
+          />
+        }
+        title={t("signin.domainTitle", "Connect your shop")}
+        subtitle={t("signin.domainSubtitle", "Enter your Kovzy shop’s web address. Next you’ll pick a branch and sign in.")}
+        footer={
+          <PrimaryButton
+            onPress={onCheckPressed}
+            disabled={!canContinue}
+            loading={isChecking}
+          >
+            {isChecking ? (dictionary?.['checking'] || 'Checking...') : t("signin.continue", "Continue")}
+          </PrimaryButton>
+        }
       >
-        {isChecking ? (dictionary?.['checking'] || 'Checking...') : (dictionary?.['save'] || 'Save')}
-      </Button>
-      </Background>
-    </View>
+        <SignInField
+          label={t("signin.domainLabel", "Shop address")}
+          icon="web"
+          placeholder="myshop.kovzy.com"
+          value={inputDomain.value}
+          onChangeText={(text) => {
+            clearError();
+            clearErrors();
+            setInputDomain({ value: text, error: '' });
+          }}
+          error={inputDomain.error}
+          hint={t("signin.domainHint", "Without https:// — for example myshop.kovzy.com")}
+          autoCapitalize="none"
+          autoCorrect={false}
+          keyboardType="url"
+          textContentType="URL"
+          autoComplete="off"
+          returnKeyType="go"
+          onSubmitEditing={onCheckPressed}
+        />
+      </SignInLayout>
+
+    </>
   );
 };
 
 const styles = StyleSheet.create({
-  screen: {
-    flex: 1,
+  banner: {
+    paddingHorizontal: 16,
   },
-  errorOverlay: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    zIndex: 10000,
-    elevation: 10000,
+  languageButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    height: 36,
+    paddingHorizontal: 12,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: S.border,
+    marginLeft: 8,
+  },
+  languageButtonOpen: {
+    borderColor: S.ink,
+  },
+  languageText: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: S.ink,
+  },
+  logo: {
+    width: 150,
+    height: 45,
+    marginTop: 20,
+  },
+  pressed: {
+    opacity: 0.7,
   },
 });

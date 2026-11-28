@@ -1,16 +1,7 @@
 import React, { useState, useEffect, useContext } from "react";
-import { Text, Button } from "react-native-paper";
-import Loader from "../generate/loader";
-import {
-  StyleSheet,
-  View,
-  Keyboard,
-  TouchableWithoutFeedback,
-  Alert,
-  useWindowDimensions,
-} from "react-native";
+import { ScrollView, View, useWindowDimensions } from "react-native";
 import axiosInstance from "../../apiConfig/apiRequests";
-import { String, LanguageContext } from "../Language";
+import { LanguageContext } from "../Language";
 import {
   unwrapActionResult,
   isActionOk,
@@ -19,28 +10,32 @@ import {
   requestErrorMessage,
   zapioPriceChangedMessage,
 } from "../../utils/orderActionResponse";
+import { translate } from "../products/productsUi";
+import { clockAfter } from "./PrepTimeSelector";
+import { AcceptFooter, acceptBodyStyles as body } from "./AcceptSheet";
+import { useNavigation } from "@react-navigation/native";
+import eventEmitter from "../../utils/EventEmitter";
+import { requestShowAccepted } from "../../utils/acceptedOrderRequests";
+import { appAlert } from "../../utils/appAlert";
 
 export default function OrdersModalContent(props) {
-  const { width, height } = useWindowDimensions();
-  const [orderData, setOrderData] = useState({});
+  const { width } = useWindowDimensions();
   const [acceptData, setAcceptData] = useState({});
-  const [selected, setSelected] = useState(props.items ? props.items[0]?.value : null);
   const [loading, setLoading] = useState(false);
   const { dictionary } = useContext(LanguageContext);
+  const t = (key, fallback, vars) => translate(dictionary, key, fallback, vars);
+  const navigation = useNavigation();
+  const isWide = width >= 600;
 
-  // Calculate responsive dimensions
-  const isSmallScreen = width < 400;
-  const isMediumScreen = width >= 400 && width < 600;
-  const isLargeScreen = width >= 600;
-  const isLandscape = width > height;
+  useEffect(() => {
+    setAcceptData({
+      data: {
+        Orderid: props.itemId,
+        orderDelyTime: props.forDelivery !== 0 ? props.forDelivery : null,
+      },
+    });
+  }, [props.itemId, props.forDelivery]);
 
-  const contentPadding = isSmallScreen ? 15 : isMediumScreen ? 18 : 20;
-  const buttonPadding = isSmallScreen ? 5 : isMediumScreen ? 6 : 7;
-  const buttonMargin = isSmallScreen ? 8 : isMediumScreen ? 9 : 10;
-  const titleFontSize = isSmallScreen ? 16 : isMediumScreen ? 17 : 18;
-  const inputFontSize = isSmallScreen ? 13 : 14;
-
-  // console.log(props.forDelivery);
   const acceptOrder = async () => {
     setLoading(true);
 
@@ -50,16 +45,18 @@ export default function OrdersModalContent(props) {
       result = unwrapActionResult(acceptResponse);
     } catch (error) {
       setLoading(false);
-      Alert.alert(dictionary["general.alerts"], requestErrorMessage(error, dictionary), [
+      appAlert(dictionary["general.alerts"], requestErrorMessage(error, dictionary), [
         { text: dictionary["okay"], onPress: () => props.hideModal() },
-      ]);
+      ], { kind: "error" });
       return;
     }
 
     setLoading(false);
 
+    // QR orders are not delivered, so Zapio should not report a courier price
+    // change here; kept so the reply is never mistaken for success.
     if (isZapioPriceChanged(result)) {
-      Alert.alert(
+      appAlert(
         dictionary["general.alerts"],
         zapioPriceChangedMessage(result, dictionary),
         [
@@ -72,99 +69,46 @@ export default function OrdersModalContent(props) {
     }
 
     if (!isActionOk(result)) {
-      Alert.alert(dictionary["general.alerts"], actionErrorMessage(result, dictionary), [
+      appAlert(dictionary["general.alerts"], actionErrorMessage(result, dictionary), [
         { text: dictionary["okay"], onPress: () => props.hideModal() },
-      ]);
+      ], { kind: "error" });
       return;
     }
 
-    Alert.alert(dictionary["general.alerts"], dictionary['dv.orderSuccess'], [
-      { text: dictionary["okay"], onPress: () => props.hideModal() },
-    ]);
+    // Accepted: close, confirm with a toast, and open the order in Accepted.
+    props.hideModal();
+    eventEmitter.emit("showToast", {
+      type: "success",
+      title: t("orders.acceptedToast", "Order #{id} accepted", { id: props.itemId }),
+      subtitle: dictionary["dv.orderSuccess"] || "",
+    });
+    requestShowAccepted({ orderId: props.itemId, kind: "qr" });
+    navigation.navigate("QrOrders", { screen: "QrOrdersScreen", params: { screen: "AcceptedOrders" } });
   };
 
-  useEffect(() => {
-    if (props.items) {
-      setSelected(props.items[0]?.value || null);
-    }
-  }, [props.items]);
-
-
-  useEffect(() => {
-      setOrderData({
-        ...orderData,
-        data: {
-          Orderid: props.itemId,
-          orderDelyTime: props.forDelivery !== 0 ? props.forDelivery : null,
-        },
-      });
-      setAcceptData({
-        ...acceptData,
-        data: {
-          Orderid: props.itemId,
-          orderDelyTime: props.forDelivery !== 0 ? props.forDelivery : null,
-        },
-      });
-  }, [selected, props.forDelivery, props.takeAway]);
+  const minutes = Number(props.forDelivery) || 0;
+  const label = loading
+    ? t("orders.accepting", "Accepting…")
+    : minutes === 0
+      ? (dictionary["orders.accept"] || "Accept")
+      : t("orders.acceptReady", "Accept · ready {time}", { time: clockAfter(minutes) });
 
   return (
-    <>
-      <TouchableWithoutFeedback onPress={() => Keyboard.dismiss()}>
-        <View style={[styles.content, { padding: contentPadding }]}>
-          {loading ? <Loader /> : null}
-
-          <View style={styles.buttonModal}>
-            <Button
-              mode="contained"
-              textColor="white"
-              style={styles.buttonAccept}
-              contentStyle={styles.buttonAcceptContent}
-              labelStyle={styles.buttonAcceptLabel}
-              onPress={acceptOrder}
-            >
-              {dictionary["orders.approve"] || "დადასტურება"}
-            </Button>
-          </View>
-        </View>
-      </TouchableWithoutFeedback>
-    </>
+    <View style={body.wrapper}>
+      <ScrollView
+        style={body.body}
+        contentContainerStyle={[body.bodyContent, isWide && body.bodyContentWide]}
+        keyboardShouldPersistTaps="handled"
+      >
+        {props.children}
+      </ScrollView>
+      <AcceptFooter
+        onCancel={props.hideModal}
+        onAccept={acceptOrder}
+        label={label}
+        cancelLabel={dictionary["cancel"] || "Cancel"}
+        loading={loading}
+      />
+    </View>
   );
 }
-
-const styles = StyleSheet.create({
-  content: {
-    width: "100%",
-  },
-  contentTitle: {
-    width: "100%",
-    marginTop: 20,
-    marginBottom: 20,
-    fontWeight: "500",
-  },
-  contentInput: {
-    width: "100%",
-    marginBottom: 25,
-    paddingLeft: 1,
-  },
-  buttonModal: {
-    flexDirection: "row",
-    justifyContent: "center",
-    alignItems: "center",
-    paddingTop: 48,
-    width: "100%",
-  },
-  buttonAccept: {
-    backgroundColor: "#28A745",
-    borderRadius: 10,
-    minWidth: 220,
-  },
-  buttonAcceptContent: {
-    minHeight: 56,
-    paddingHorizontal: 48,
-    justifyContent: "center",
-  },
-  buttonAcceptLabel: {
-    fontSize: 18,
-    fontWeight: "700",
-  },
-});

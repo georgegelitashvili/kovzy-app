@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { StyleSheet, View, Text, TouchableOpacity, useWindowDimensions } from 'react-native';
-import { MaterialCommunityIcons } from '@expo/vector-icons';
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 
 function getActionSizes(availableWidth) {
   // Narrow phone / multi-column tablet card
@@ -11,13 +11,13 @@ function getActionSizes(availableWidth) {
       iconSize: 16,
       largeIconSize: 20,
       buttonGap: 6,
-      labelFontSize: 10,
-      buttonHeight: 40,
-      moreButtonWidth: 40,
+      labelFontSize: 13,
+      buttonHeight: 44,
+      moreButtonWidth: 44,
       labelPaddingHorizontal: 6,
       acceptFlex: 1.45,
       rejectFlex: 0.9,
-      borderRadius: 8,
+      borderRadius: 12,
     };
   }
 
@@ -29,13 +29,13 @@ function getActionSizes(availableWidth) {
       iconSize: 18,
       largeIconSize: 22,
       buttonGap: 8,
-      labelFontSize: 11,
-      buttonHeight: 42,
-      moreButtonWidth: 42,
+      labelFontSize: 14,
+      buttonHeight: 44,
+      moreButtonWidth: 44,
       labelPaddingHorizontal: 8,
       acceptFlex: 1.5,
       rejectFlex: 0.9,
-      borderRadius: 9,
+      borderRadius: 12,
     };
   }
 
@@ -47,13 +47,13 @@ function getActionSizes(availableWidth) {
       iconSize: 20,
       largeIconSize: 24,
       buttonGap: 10,
-      labelFontSize: 12,
+      labelFontSize: 15,
       buttonHeight: 46,
       moreButtonWidth: 46,
       labelPaddingHorizontal: 10,
       acceptFlex: 1.45,
       rejectFlex: 0.9,
-      borderRadius: 10,
+      borderRadius: 12,
     };
   }
 
@@ -64,52 +64,19 @@ function getActionSizes(availableWidth) {
     iconSize: 22,
     largeIconSize: 26,
     buttonGap: 12,
-    labelFontSize: 13,
+    labelFontSize: 15,
     buttonHeight: 50,
     moreButtonWidth: 50,
     labelPaddingHorizontal: 14,
     acceptFlex: 1.4,
     rejectFlex: 0.9,
-    borderRadius: 10,
+    borderRadius: 12,
   };
 }
 
-export function useOrderActionSizes(availableWidth) {
+function useOrderActionSizes(availableWidth) {
   const { width: windowWidth } = useWindowDimensions();
   return getActionSizes(availableWidth || windowWidth);
-}
-
-export function OrderActionIcon({
-  variant = 'accept',
-  icon,
-  onPress,
-  disabled = false,
-  size = 'default',
-}) {
-  const { buttonSize, largeButtonSize, iconSize, largeIconSize } = useOrderActionSizes();
-  const variantStyle = orderActionStyles[variant] || orderActionStyles.accept;
-  const isLarge = size === 'large';
-  const dimension = isLarge ? largeButtonSize : buttonSize;
-  const glyphSize = isLarge ? largeIconSize : iconSize;
-  const iconColor = variant === 'more' ? '#495057' : 'white';
-
-  return (
-    <TouchableOpacity
-      style={[
-        variantStyle,
-        {
-          width: dimension,
-          height: dimension,
-          borderRadius: dimension / 2,
-        },
-        disabled && orderActionStyles.disabled,
-      ]}
-      onPress={onPress}
-      disabled={disabled}
-    >
-      <MaterialCommunityIcons name={icon} size={glyphSize} color={iconColor} />
-    </TouchableOpacity>
-  );
 }
 
 export function OrderActionLabelButton({
@@ -136,8 +103,9 @@ export function OrderActionLabelButton({
 
   const variantStyle = orderActionStyles[variant] || orderActionStyles.accept;
   const isMore = variant === 'more';
-  const iconColor = isMore ? '#495057' : 'white';
-  const textColor = isMore ? '#495057' : 'white';
+  // Outlined variants (reject, more) carry their colour in the text and icon.
+  const textColor = variant === 'reject' ? '#b42318' : isMore ? '#5f6368' : 'white';
+  const iconColor = textColor;
   const flexValue = compact || isMore
     ? 0
     : variant === 'accept'
@@ -211,7 +179,7 @@ export function OrderActionRow({ children, style, onWidthChange }) {
   );
 }
 
-export const orderActionStyles = StyleSheet.create({
+const orderActionStyles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     flexWrap: 'nowrap',
@@ -237,8 +205,8 @@ export const orderActionStyles = StyleSheet.create({
   },
   accept: {
     borderWidth: 1,
-    borderColor: '#28a745',
-    backgroundColor: '#28a745',
+    borderColor: '#1d8047',
+    backgroundColor: '#1d8047',
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -264,15 +232,15 @@ export const orderActionStyles = StyleSheet.create({
     alignItems: 'center',
   },
   reject: {
-    borderWidth: 1,
-    borderColor: '#f15b50',
-    backgroundColor: '#f15b50',
+    borderWidth: 1.5,
+    borderColor: '#b42318',
+    backgroundColor: '#ffffff',
     justifyContent: 'center',
     alignItems: 'center',
   },
   more: {
-    borderWidth: 1,
-    borderColor: '#dee2e6',
+    borderWidth: 1.5,
+    borderColor: '#d5d9df',
     backgroundColor: '#ffffff',
     justifyContent: 'center',
     alignItems: 'center',

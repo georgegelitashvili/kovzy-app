@@ -37,14 +37,8 @@ const TECHNICAL_ERROR_PATTERNS = [
  * @returns {React.ReactElement} The wrapped component with error handling
  */
 const ErrorWrapper = ({ children, style }) => {
-  const { error, clearError, setError, setApiError } = useErrorHandler();
+  const { error, clearError } = useErrorHandler();
 
-  // Make error handling methods available to children via context if needed
-  const errorHandlingContext = {
-    setError,
-    setApiError,
-    clearError,
-  };
   
   // Function to check if an error should be shown
   const shouldShowError = (error) => {

@@ -8,7 +8,7 @@ import React, {
   useRef,
 } from "react";
 import { AppState, View, StyleSheet } from "react-native";
-import axiosInstance from "../apiConfig/apiRequests";
+import axiosInstance, { setAuthToken } from "../apiConfig/apiRequests";
 import * as SecureStore from "expo-secure-store";
 import {
   storeData,
@@ -17,6 +17,7 @@ import {
   removeData,
 } from "../helpers/storage";
 import { useFetchLanguages } from "../components/UseFetchLanguages";
+import { usableLanguages, pickLanguage } from "../helpers/languageSelection";
 import { LanguageContext } from "../components/Language";
 import useErrorDisplay from '../hooks/useErrorDisplay';
 import AppUpdates from "../components/AppUpdates";
@@ -24,8 +25,18 @@ import eventEmitter from "../utils/EventEmitter";
 import Loader from "../components/generate/loader";
 
 export const AuthContext = createContext();
-export const AuthStateContext = createContext(null);
-export const AuthActionsContext = createContext(null);
+const AuthStateContext = createContext(null);
+const AuthActionsContext = createContext(null);
+const AuthSessionContext = createContext(null);
+
+/** domain, user, branchid, branch name and status; nothing that changes per request. */
+export const useAuthSession = () => {
+  const context = useContext(AuthSessionContext);
+  if (!context) {
+    throw new Error('useAuthSession must be used within AuthProvider');
+  }
+  return context;
+};
 
 export const useAuthState = () => {
   const context = useContext(AuthStateContext);
@@ -54,11 +65,15 @@ export const AuthProvider = ({ isConnected, children }) => {
   const [branchEnabled, setBranchEnabled] = useState(false);
   const [deliveronEnabled, setDeliveronEnabled] = useState(false);
   const [appState, setAppState] = useState(AppState.currentState);
-  const [isVisible, setIsVisible] = useState(false);
 
   const isMounted = useRef(true);
   const autoLoginAttempted = useRef(false);
-  const languageDomainRef = useRef(null);
+  const logoutInFlight = useRef(false);
+
+  // Any signed-in user ends the logged-out state set by logout().
+  useEffect(() => {
+    if (user) global.isLoggedOut = false;
+  }, [user]);
 
   // ყველა Context Hook ერთდროულად
   const { setAvailableLanguages, userLanguageChange, dictionary } = useContext(LanguageContext);
@@ -93,12 +108,11 @@ export const AuthProvider = ({ isConnected, children }) => {
   }, [domain]);
 
   // Custom Hook-ები სტაბილური რიგით
-  const { languages } = useFetchLanguages(apiUrls);
+  const { languages, source: languagesSource } = useFetchLanguages(apiUrls);
   const {
     error,
     setError,
     clearError,
-    persistent,
     errorDisplay,
   } = useErrorDisplay({ showInline: true });
 
@@ -135,9 +149,12 @@ export const AuthProvider = ({ isConnected, children }) => {
   }, []);
 
   const cleanupAuth = useCallback(async () => {
-    const itemsToDelete = ["token", "credentials", "user", "rcml-lang", "languages"];
+    const itemsToDelete = ["token", "credentials", "user"];
+    setAuthToken(null);
     await Promise.all(itemsToDelete.map(deleteItem));
-    await removeData(["domain", "branch", "branchNames", "branches"]);
+    // The language keys live in AsyncStorage (storeData), not SecureStore, so
+    // they have to be removed here or the next domain inherits them.
+    await removeData(["domain", "branch", "branchNames", "branches", "rcml-lang", "rcml-lang-domain", "languages"]);
     autoLoginAttempted.current = false;
     setDomain(null);
     setBranchid(null);
@@ -278,6 +295,8 @@ export const AuthProvider = ({ isConnected, children }) => {
 
   const login = useCallback(
     async (username, password) => {
+      // Logging in again ends the logged-out state, so login errors are shown normally.
+      global.isLoggedOut = false;
       clearErrors();
       setIsLoading(true);
       try {
@@ -291,6 +310,7 @@ export const AuthProvider = ({ isConnected, children }) => {
           SecureStore.setItemAsync("token", JSON.stringify(authorized)),
           SecureStore.setItemAsync("user", JSON.stringify(userResponse)),
         ]);
+        setAuthToken(authorized);
         if (isMounted.current) setUser(userResponse);
       } catch (error) {
         // Always show localized login messages; never surface raw English API text.
@@ -330,17 +350,28 @@ export const AuthProvider = ({ isConnected, children }) => {
   );
 
   const logout = useCallback(async () => {
+    // A second tap while the first logout is running would send the same token
+    // again; the server has already revoked it and answers 401.
+    if (logoutInFlight.current) return;
+    logoutInFlight.current = true;
+    // Requests still in flight (order polling, badges) and this one may fail
+    // once the token is gone; don't surface those errors.
+    global.isLoggedOut = true;
     setIsLoading(true);
     try {
       if (apiUrls?.logout) await axiosInstance.post(apiUrls.logout);
-      await cleanupAuth();
     } catch (error) {
-      handleError(error, "LOGOUT_ERROR");
-      await cleanupAuth();
+      // The local session is cleared either way. A 401 here only means the
+      // server had already ended the session.
+      if (__DEV__) {
+        console.log("[Auth] Logout request failed; clearing the local session anyway", error?.type || error?.message);
+      }
     } finally {
+      await cleanupAuth();
       setIsLoading(false);
+      logoutInFlight.current = false;
     }
-  }, [apiUrls, cleanupAuth, handleError]);
+  }, [apiUrls, cleanupAuth]);
 
   const fetchBranchStatus = useCallback(async () => {
     if (!domain || !branchid || !apiUrls?.branchStatus) return;
@@ -351,7 +382,6 @@ export const AuthProvider = ({ isConnected, children }) => {
       if (typeof res?.data?.data === "boolean") {
         const isActive = res.data.data; // true = active/open, false = closed
         setBranchEnabled(isActive);
-        setIsVisible(!isActive); // Show warning when NOT active (closed)
 
         if (!isActive) {
           handleError(
@@ -386,20 +416,44 @@ export const AuthProvider = ({ isConnected, children }) => {
     await Promise.all([fetchBranchStatus(), fetchDeliveronStatus()]);
   }, [fetchBranchStatus, fetchDeliveronStatus]);
 
+  // Restore the saved session. Tokens don't expire, so the saved one is reused
+  // and checked with auth/authorized; logging in again (a new token on every
+  // launch) only happens when the server rejects it.
   const loadUser = useCallback(async () => {
     setIsLoading(true);
     try {
-      const [credentials, token] = await Promise.all([getSecureData("credentials"), getSecureData("token")]);
-      if (credentials && token) {
-        const { username, password } = credentials;
-        await login(username, password);
+      const [credentials, token, savedUser] = await Promise.all([
+        getSecureData("credentials"),
+        getSecureData("token"),
+        getSecureData("user"),
+      ]);
+      if (!credentials || !token) return;
+
+      if (savedUser?.token && apiUrls?.authUser) {
+        setAuthToken(token);
+        try {
+          await axiosInstance.get(apiUrls.authUser);
+          if (isMounted.current) setUser(savedUser);
+          return;
+        } catch (error) {
+          const status = error?.statusCode || error?.originalError?.response?.status;
+          if (status !== 401) {
+            // Network or server trouble: keep the saved session; the order
+            // screens retry on their own and the connection banner shows.
+            if (isMounted.current) setUser(savedUser);
+            return;
+          }
+        }
       }
+
+      const { username, password } = credentials;
+      await login(username, password);
     } catch (error) {
       handleError(error, "LOAD_USER_ERROR");
     } finally {
       setIsLoading(false);
     }
-  }, [login, handleError]);
+  }, [apiUrls, login, handleError]);
 
   useEffect(() => {
     isMounted.current = true;
@@ -461,36 +515,53 @@ export const AuthProvider = ({ isConnected, children }) => {
     loadUser();
   }, [user, apiUrls?.authUser, isConnected, loadUser]);
 
-  useEffect(() => {
-    if (languages.length === 0 || !apiUrls || !domain) return;
+  // Kept in refs so a language change (which recreates userLanguageChange)
+  // doesn't re-run the domain language sync and undo the user's choice.
+  const userLanguageChangeRef = useRef(userLanguageChange);
+  userLanguageChangeRef.current = userLanguageChange;
+  const setAvailableLanguagesRef = useRef(setAvailableLanguages);
+  setAvailableLanguagesRef.current = setAvailableLanguages;
 
+  // Pick the language for the current domain once its language list arrives:
+  // keep the user's saved choice for the same domain, otherwise use the
+  // domain's default.
+  useEffect(() => {
+    if (!apiUrls || !domain) return;
+    // Only a list fetched for this domain; never the previous domain's list.
+    if (languagesSource !== apiUrls.languages || languages.length === 0) return;
+
+    let cancelled = false;
     (async () => {
       try {
-        const defaultLang = languages.find((l) => l.default === 1);
-        const savedLang = await getData("rcml-lang");
-        const domainChanged = languageDomainRef.current !== domain;
+        const list = usableLanguages(languages);
+        const [savedLang, langDomain] = await Promise.all([
+          getData("rcml-lang"),
+          getData("rcml-lang-domain"),
+        ]);
+        if (cancelled) return;
 
-        if (defaultLang) {
-          // On domain change, always switch to that domain's default language.
-          // On same domain, only set default when nothing was saved yet.
-          if (domainChanged || !savedLang) {
-            if (savedLang !== defaultLang.lang) {
-              await storeData("rcml-lang", defaultLang.lang);
-              await userLanguageChange(defaultLang.lang);
-            } else if (!savedLang) {
-              await storeData("rcml-lang", defaultLang.lang);
-            }
-          }
-        }
+        // Installs from before rcml-lang-domain existed saved only the
+        // language. Logout clears it, so a saved language then belongs to
+        // the current domain.
+        const sameDomain = langDomain ? langDomain === domain : !!savedLang;
+        const target = pickLanguage(list, savedLang, sameDomain);
 
-        languageDomainRef.current = domain;
-        await storeData("languages", languages);
-        setAvailableLanguages(languages);
+        await storeData("rcml-lang", target);
+        await storeData("rcml-lang-domain", domain);
+        await storeData("languages", list);
+        if (cancelled) return;
+
+        setAvailableLanguagesRef.current(list);
+        await userLanguageChangeRef.current(target);
       } catch (error) {
         handleError(error, "LANGUAGE_INIT_ERROR");
       }
     })();
-  }, [languages, apiUrls, domain, userLanguageChange, setAvailableLanguages, handleError]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [languages, languagesSource, apiUrls, domain, handleError]);
 
   useEffect(() => {
     const listener = eventEmitter.addEventListener("sessionExpired", () => {
@@ -524,6 +595,17 @@ export const AuthProvider = ({ isConnected, children }) => {
     languages,
   ]);
 
+  // The session alone, for screens that poll: errors and loading flags change
+  // often and would re-render them for nothing.
+  const authSession = useMemo(() => ({
+    domain,
+    user,
+    branchid,
+    branchName,
+    branchEnabled,
+    deliveronEnabled,
+  }), [domain, user, branchid, branchName, branchEnabled, deliveronEnabled]);
+
   const authActions = useMemo(() => ({
     setDomain,
     setError,
@@ -532,7 +614,6 @@ export const AuthProvider = ({ isConnected, children }) => {
     setBranchid,
     setBranchEnabled,
     setDeliveronEnabled,
-    setIsVisible,
     login,
     logout,
     deleteItem,
@@ -557,6 +638,7 @@ export const AuthProvider = ({ isConnected, children }) => {
   );
 
   return (
+    <AuthSessionContext.Provider value={authSession}>
     <AuthStateContext.Provider value={authState}>
       <AuthActionsContext.Provider value={authActions}>
         <AuthContext.Provider value={contextValue}>
@@ -582,6 +664,7 @@ export const AuthProvider = ({ isConnected, children }) => {
         </AuthContext.Provider>
       </AuthActionsContext.Provider>
     </AuthStateContext.Provider>
+    </AuthSessionContext.Provider>
   );
 };
 

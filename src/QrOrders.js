@@ -30,13 +30,13 @@ export default function TabContent() {
       <Tab.Screen
         name="EnteredOrders"
         component={EnteredOrdersList}
-        options={{ tabBarLabel: dictionary["nav.pendingOrders"], unmountOnBlur: true }}
+        options={{ tabBarLabel: dictionary["nav.pendingOrders"] }}
       />
 
       <Tab.Screen
         name="AcceptedOrders"
         component={AcceptedOrdersList}
-        options={{ tabBarLabel: dictionary["nav.acceptedOrders"], unmountOnBlur: true }}
+        options={{ tabBarLabel: dictionary["nav.acceptedOrders"] }}
       />
     </Tab.Navigator>
   );

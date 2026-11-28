@@ -1,7 +1,7 @@
-import React, { createContext, useState, useContext, useEffect, useCallback, useMemo } from 'react';
+import React, { createContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { getData, storeData } from '../helpers/storage';
 import { dictionaryList, languageList } from './languages';
-import { set } from 'lodash';
+import { resolveLanguageId } from '../helpers/languageSelection';
 
 export const LanguageContext = createContext({
   userLanguage: 'en',
@@ -70,10 +70,7 @@ export function LanguageProvider({ children }) {
       setDictionary(dictionaryList[lang]);
       
       // Set language ID for initial setup
-      const found = langs.find(l => l.lang.toLowerCase() === lang.toLowerCase());
-      if (found) {
-        setLanguageId(found.id ?? 1);
-      }
+      setLanguageId(resolveLanguageId(langs, lang));
     }
     // Don't update language ID here if already initialized - let the useEffect handle it
 
@@ -88,16 +85,12 @@ export function LanguageProvider({ children }) {
       return;
     }
 
+    // A UI language the domain doesn't have still needs a language id for
+    // API requests: resolveLanguageId falls back to the domain default.
     const updateLanguageId = () => {
-      const language = languages.find(lang => lang.lang === userLanguage);
-      if (language) {
-        const newLanguageId = language.id ?? 1;
-        if (newLanguageId !== languageId) {
-          console.log('🔄 Updating language ID for:', userLanguage, '->', newLanguageId);
-          setLanguageId(newLanguageId);
-        }
-      } else {
-        console.warn('⚠️ Language not found in list:', userLanguage);
+      const newLanguageId = resolveLanguageId(languages, userLanguage);
+      if (newLanguageId !== null && newLanguageId !== languageId) {
+        setLanguageId(newLanguageId);
       }
     };
 
@@ -151,4 +144,3 @@ export function LanguageProvider({ children }) {
 }
 
 // Custom hook to use the language context
-export const useLanguage = () => useContext(LanguageContext);

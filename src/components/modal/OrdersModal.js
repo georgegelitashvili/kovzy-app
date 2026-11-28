@@ -1,12 +1,14 @@
 import React, { useState, useCallback, useMemo, useContext, useEffect } from "react";
-import { StyleSheet, View, Modal, Text, TouchableOpacity, useWindowDimensions } from "react-native";
-import { MaterialCommunityIcons } from "@expo/vector-icons";
+import { StyleSheet, View, Modal, Text, useWindowDimensions } from "react-native";
 import OrdersModalAccept from "./OrdersModalAccept";
 import OrdersModalReject from "./OrdersModalReject";
 import OrdersModalStatus from "./OrdersModalStatus";
-import TimePicker from "../generate/TimePicker";
+import PrepTimeSelector from "./PrepTimeSelector";
 import { LanguageContext } from "../Language";
 import { normalizePrepTime } from "../../utils/orderActionResponse";
+import { translate } from "../products/productsUi";
+import AcceptSheet from "./AcceptSheet";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 const generateItems = (deliveron) => {
   if (Array.isArray(deliveron) && deliveron.length > 0) {
@@ -59,9 +61,11 @@ export default function OrdersModal({
   takeAway,
   PendingOrders,
   defaultPrepTime,
+  currency,
 }) {
   // ALWAYS call ALL hooks at the top level - NEVER conditionally
   const { width, height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const { dictionary } = useContext(LanguageContext);
   // Start from the merchant's default preparation time, as the web admin does, so
   // the time shown in the picker is the time sent. 0 = not configured: nothing is sent.
@@ -71,13 +75,11 @@ export default function OrdersModal({
   // Calculate responsive dimensions
   const isSmallScreen = width < 400;
   const isMediumScreen = width >= 400 && width < 600;
-  const isLargeScreen = width >= 600;
   const isLandscape = width > height;
 
   const modalWidth = isSmallScreen ? "90%" : isMediumScreen ? "85%" : "80%";
   const modalMaxHeight = isLandscape ? "90%" : "80%";
   const modalPadding = isSmallScreen ? 8 : isMediumScreen ? 12 : 15;
-  const titleFontSize = isSmallScreen ? 16 : isMediumScreen ? 17 : 18;
 
   const items = useMemo(() => generateItems(deliveron), [deliveron]);
 
@@ -89,6 +91,11 @@ export default function OrdersModal({
       setForDelivery(initialPrepTime);
     }
   }, [isVisible, initialPrepTime]);
+
+  const acceptOrder = useMemo(
+    () => orders?.find((item) => item.id == hasItemId) ?? null,
+    [orders, hasItemId]
+  );
 
   const modalContent = useMemo(() => {
     const commonProps = {
@@ -104,14 +111,22 @@ export default function OrdersModal({
         return (
           <OrdersModalAccept
             {...commonProps}
-            order={orders?.find((item) => item.id == hasItemId) ?? null}
+            order={acceptOrder}
             items={items}
             deliveronOptions={deliveronOptions}
             forDelivery={forDelivery}
-          />
+          >
+            <PrepTimeSelector
+              value={forDelivery}
+              onChange={setForDelivery}
+              defaultMinutes={initialPrepTime}
+              takeAway={takeAway}
+              dictionary={dictionary}
+            />
+          </OrdersModalAccept>
         );
       case "reject":
-        return <OrdersModalReject {...commonProps} orders={orders} PendingOrders={PendingOrders} />;
+        return <OrdersModalReject {...commonProps} orders={orders} PendingOrders={PendingOrders} currency={currency} />;
       case "status":
         return <OrdersModalStatus {...commonProps} orders={orders} deliveronOptions={deliveronOptions} />;
       default:
@@ -121,7 +136,7 @@ export default function OrdersModal({
           </View>
         ); // Fallback for unknown type
     }
-  }, [type, hasItemId, deliveron, options, takeAway, items, deliveronOptions, orders, forDelivery]);
+  }, [type, hasItemId, deliveron, options, takeAway, items, deliveronOptions, orders, forDelivery, acceptOrder, initialPrepTime, dictionary, hideModal, currency, PendingOrders]);
 
   // Check if we should hide the modal (after all hooks are called)
   const shouldHide = type !== "reject" && type !== "status" && type !== "accept";
@@ -131,14 +146,52 @@ export default function OrdersModal({
     return null;
   }
 
+  if (type === "accept" || type === "reject" || type === "status") {
+    const t = (key, fallback, vars) => translate(dictionary, key, fallback, vars);
+    // Screens that open reject from the accepted list don't pass takeAway; the order knows.
+    const isTakeaway = Number(takeAway ?? acceptOrder?.take_away) === 1;
+    const chips = [
+      {
+        icon: isTakeaway ? "shopping-outline" : "moped-outline",
+        text: isTakeaway ? (dictionary["orders.takeAway"] || "Takeaway") : t("orders.delivery", "Delivery"),
+        tone: "blue",
+      },
+    ];
+    if (type === "reject" && Number(acceptOrder?.status) >= 1) {
+      chips.push({ icon: "check-circle-outline", text: t("orders.alreadyAccepted", "Already accepted"), tone: "amber" });
+    }
+    if (acceptOrder?.total_cost != null) {
+      chips.push({ text: `${t("orders.totalShort", "Total")} ${acceptOrder.total_cost}${currency ? ` ${currency}` : ""}` });
+    }
+    if (acceptOrder?.payment_type) {
+      chips.push({ text: String(acceptOrder.payment_type) });
+    }
+
+    return (
+      <AcceptSheet
+        visible={isVisible}
+        onClose={hideModal}
+        title={type === "reject"
+          ? t("orders.rejectOrderTitle", "Reject order #{id}", { id: acceptOrder?.id ?? hasItemId })
+          : type === "status"
+            ? t("orders.finishOrderTitle", "Finish order #{id}", { id: acceptOrder?.id ?? hasItemId })
+            : t("orders.acceptOrderTitle", "Accept order #{id}", { id: acceptOrder?.id ?? hasItemId })}
+        chips={chips}
+        closeLabel={dictionary["close"] || "Close"}
+      >
+        {modalContent}
+      </AcceptSheet>
+    );
+  }
+
   return (
     <Modal
       visible={isVisible}
-      animationType="slide"
+      animationType="fade"
       transparent={true}
       onRequestClose={hideModal}
     >
-      <View style={styles.modal}>
+      <View style={[styles.modal, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
         <View style={[
           styles.modalContent, 
           { 
@@ -147,28 +200,6 @@ export default function OrdersModal({
             padding: modalPadding 
           }
         ]}>
-          {type === "accept" && (
-            <TouchableOpacity
-              style={styles.closeIconButton}
-              onPress={hideModal}
-              hitSlop={10}
-            >
-              <MaterialCommunityIcons name="close" size={24} color="#6c757d" />
-            </TouchableOpacity>
-          )}
-          {type === "accept" && (
-            <View style={styles.headerContent}>
-              <Text style={[styles.contentTitle, { fontSize: titleFontSize }]}>
-                {dictionary["orders.approvingWarning"]}
-              </Text>
-              <TimePicker
-                onChange={(newTime) => setForDelivery(newTime)}
-                showButton={false}
-                backgroundColor={"white"}
-                initialMinutes={initialPrepTime}
-              />
-            </View>
-          )}
           {modalContent}
         </View>
       </View>
@@ -195,21 +226,5 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.25,
     shadowRadius: 3.84,
     position: "relative",
-  },
-  closeIconButton: {
-    position: "absolute",
-    top: 10,
-    right: 10,
-    zIndex: 2,
-    padding: 4,
-  },
-  headerContent: {
-    marginBottom: 10,
-    marginTop: 12,
-  },
-  contentTitle: {
-    marginVertical: 10,
-    textAlign: "center",
-    fontWeight: "500",
   },
 });

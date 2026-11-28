@@ -35,8 +35,10 @@ export const orderReducer = (state, action) => {
         // First load - open all orders
         updatedIsOpen = [...action.payload.orders.map(order => order.id)];
       } else {
-        // Subsequent loads - keep current open/closed states and add new orders as open
-        updatedIsOpen = [...state.isOpen, ...newOrderIds];
+        // Subsequent loads - keep current open/closed states and add new orders as open.
+        // Ids of orders that left the list are dropped so the array doesn't grow all day.
+        const incomingIds = new Set(action.payload.orders.map(order => order.id));
+        updatedIsOpen = [...state.isOpen.filter(id => incomingIds.has(id)), ...newOrderIds];
       }
       
       // Only set loading to false if explicitly specified (for initial loads and language changes)
