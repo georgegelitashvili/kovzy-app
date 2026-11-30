@@ -38,32 +38,6 @@ export const storeData = async (key, value) => {
     }
   };
 
-  // getting data from Async Storage
-  export const getMultipleData = async (keys) => {
-    try {
-      const savedValues = await AsyncStorage.multiGet(keys);
-
-      const parsedValues = savedValues.map(([key, value]) => {
-        if (value === null || value === undefined) {
-          console.warn(`⚠️ Value for key "${key}" not found in AsyncStorage`);
-          return null;
-        }
-
-        try {
-          return JSON.parse(value);
-        } catch (parseError) {
-          console.error(`❌ JSON parse error for key "${key}":`, parseError);
-          return null;
-        }
-      });
-
-      return parsedValues;
-    } catch (e) {
-      console.error('❌ Error reading multiple data:', e.message);
-      throw e;
-    }
-    };
-
   // remove data from Async Storage
   export const removeData = async (keys) => {
     try {

@@ -79,6 +79,9 @@ const RootNavigator = () => {
     );
   }
 
+  // Screens stay mounted once opened (React Navigation 7 has no unmountOnBlur).
+  // The order lists rely on that: they keep polling, ringing and updating the
+  // menu badges while the merchant is on another screen.
   return (
     <Drawer.Navigator
       drawerContent={(props) => <DrawerContent {...props} />}
@@ -86,7 +89,13 @@ const RootNavigator = () => {
         headerShown: true,
         drawerStyle: {
           backgroundColor: '#fff',
+          width: 312,
+          maxWidth: '85%',
+          borderTopRightRadius: 24,
+          borderBottomRightRadius: 24,
+          overflow: 'hidden',
         },
+        overlayColor: 'rgba(20, 24, 31, 0.45)',
         headerStyle: {
           backgroundColor: '#fff',
         },
@@ -100,41 +109,31 @@ const RootNavigator = () => {
         name="Orders"
         component={OrdersNavigator}
         options={{
-          title: dictionary["nav.onlineOrders"],
-          unmountOnBlur: true
-        }}
+          title: dictionary["nav.onlineOrders"] }}
       />
       <Drawer.Screen
         name="QrOrders"
         component={QrOrdersNavigator}
         options={{
-          title: dictionary["nav.QROrders"],
-          unmountOnBlur: true
-        }}
+          title: dictionary["nav.QROrders"] }}
       />
       <Drawer.Screen
         name="Reports"
         component={ReportsNavigator}
         options={{
-          title: dictionary["nav.Reports"],
-          unmountOnBlur: true
-        }}
+          title: dictionary["nav.Reports"] }}
       />
       <Drawer.Screen
         name="Products"
         component={ProductsNavigator}
         options={{
-          title: dictionary["nav.products"],
-          unmountOnBlur: true
-        }}
+          title: dictionary["nav.products"] }}
       />
       <Drawer.Screen
         name="Settings"
         component={SettingsNavigator}
         options={{
-          title: dictionary["settings"],
-          unmountOnBlur: true
-        }}
+          title: dictionary["settings"] }}
       />
     </Drawer.Navigator>
   );

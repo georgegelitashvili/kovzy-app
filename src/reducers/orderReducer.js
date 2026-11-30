@@ -3,6 +3,7 @@ export const initialState = {
   fees: [],
   currency: "",
   scheduled: [],
+  defaultPrepTime: null,
   deliveryScheduled: null,
   postponeOrder: false,
   loading: true, // Start with true for initial app load, will be managed conditionally
@@ -34,8 +35,10 @@ export const orderReducer = (state, action) => {
         // First load - open all orders
         updatedIsOpen = [...action.payload.orders.map(order => order.id)];
       } else {
-        // Subsequent loads - keep current open/closed states and add new orders as open
-        updatedIsOpen = [...state.isOpen, ...newOrderIds];
+        // Subsequent loads - keep current open/closed states and add new orders as open.
+        // Ids of orders that left the list are dropped so the array doesn't grow all day.
+        const incomingIds = new Set(action.payload.orders.map(order => order.id));
+        updatedIsOpen = [...state.isOpen.filter(id => incomingIds.has(id)), ...newOrderIds];
       }
       
       // Only set loading to false if explicitly specified (for initial loads and language changes)
@@ -48,6 +51,8 @@ export const orderReducer = (state, action) => {
         fees: action.payload.fees,
         currency: action.payload.currency,
         scheduled: action.payload.scheduled,
+        // Older backends don't send it: keep what we have.
+        defaultPrepTime: action.payload.defaultPrepTime ?? state.defaultPrepTime,
         loading: newLoadingState,
         isOpen: updatedIsOpen
       };

@@ -1,7 +1,6 @@
-import React, { useState, useEffect, useContext, useCallback, useRef } from "react";
+import React, { useState, useEffect, useContext, useCallback } from "react";
 import {
-  Alert,
-} from "react-native";
+  } from "react-native";
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createMaterialTopTabNavigator } from "@react-navigation/material-top-tabs";
 import { useFocusEffect } from "@react-navigation/native";
@@ -12,43 +11,36 @@ import { PostponeOrders } from "./components/orders/PostponeOrders";
 import { AcceptedOrdersList } from "./components/orders/AcceptedOrders";
 import { LanguageContext } from "./components/Language";
 import { CustomTabBar } from "./components/CustomTabBar";
+import { appAlert } from "./utils/appAlert";
 
 const Tab = createMaterialTopTabNavigator();
 
 export default function TabContent() {
   const lowPowerMode = Battery.useLowPowerMode();
-  const lowPowerModeRef = useRef(lowPowerMode);
-  lowPowerModeRef.current = lowPowerMode;
   const [postponeOrderShow, setPostponeOrderShow] = useState(false);
   const { dictionary } = useContext(LanguageContext);
 
+  // Battery saver can delay or drop order notifications: warn once each time
+  // it is turned on, not every 30 seconds.
   useEffect(() => {
     if (!lowPowerMode) return;
 
-    const showAlert = () => {
-      // Guard against a tick firing after low power mode was turned off
-      if (!lowPowerModeRef.current) return;
-
-      Alert.alert(
-        'Low Power Mode is On',
-        'To receive notifications, please turn off Low Power Mode.',
-        [
-          { text: 'Cancel', style: 'cancel' },
-          {
-            text: 'Go to Settings',
-            onPress: () => {
-              IntentLauncher.startActivityAsync(
-                IntentLauncher.ActivityAction.IGNORE_BATTERY_OPTIMIZATION_SETTINGS
-              );
-            },
+    appAlert(
+      dictionary?.['orders.lowPowerTitle'] || 'Low Power Mode is On',
+      dictionary?.['orders.lowPowerBody'] || 'To receive notifications, please turn off Low Power Mode.',
+      [
+        { text: dictionary?.['cancel'] || 'Cancel', style: 'cancel' },
+        {
+          text: dictionary?.['orders.lowPowerSettings'] || 'Go to Settings',
+          onPress: () => {
+            IntentLauncher.startActivityAsync(
+              IntentLauncher.ActivityAction.BATTERY_SAVER_SETTINGS
+            ).catch(() => {});
           },
-        ]
-      );
-    };
-
-    showAlert();
-    const intervalId = setInterval(showAlert, 30000);
-    return () => clearInterval(intervalId);
+        },
+      ]
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lowPowerMode]);
 
   useFocusEffect(
@@ -91,21 +83,21 @@ export default function TabContent() {
       <Tab.Screen
         name="EnteredOrders"
         component={EnteredOrdersList}
-        options={{ tabBarLabel: dictionary["nav.pendingOrders"], unmountOnBlur: true }}
+        options={{ tabBarLabel: dictionary["nav.pendingOrders"] }}
       />
 
       {postponeOrderShow && (
         <Tab.Screen
           name="PlannedOrders"
           component={PostponeOrders}
-          options={{ tabBarLabel: dictionary["nav.plannedOrders"], unmountOnBlur: true }}
+          options={{ tabBarLabel: dictionary["nav.plannedOrders"] }}
         />
       )}
 
       <Tab.Screen
         name="AcceptedOrders"
         component={AcceptedOrdersList}
-        options={{ tabBarLabel: dictionary["nav.acceptedOrders"], unmountOnBlur: true }}
+        options={{ tabBarLabel: dictionary["nav.acceptedOrders"] }}
       />
     </Tab.Navigator>
   );

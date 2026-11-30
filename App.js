@@ -1,9 +1,8 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { StyleSheet, Button, View, Text, Modal, StatusBar } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import * as Sentry from '@sentry/react-native';
 import * as Updates from 'expo-updates';
-import Constants from 'expo-constants';
 import { useNetInfo } from '@react-native-community/netinfo';
 import { useKeepAwake } from 'expo-keep-awake';
 
@@ -13,13 +12,27 @@ import useErrorHandler from './src/hooks/useErrorHandler';
 import eventEmitter from './src/utils/EventEmitter';
 import { ToastManager } from './src/utils/NotificationManager';
 
-// Sentry initialization
+// Release builds drop console.log/info/debug: the order screens poll all day
+// and logging every request costs time on the JS thread. Warnings and errors
+// stay (Sentry keeps them as breadcrumbs).
+if (!__DEV__) {
+  const noop = () => {};
+  console.log = noop;
+  console.info = noop;
+  console.debug = noop;
+}
+
+// Sentry initialization. Updates.releaseChannel and Updates.manifest are gone
+// in SDK 54, so every event was tagged "development" with no release.
 Sentry.init({
   dsn: 'https://2ae499816c71fe2e649d2d50a9fe6f9c@o4506904411439104.ingest.us.sentry.io/4506904415764480',
-  enableInExpoDevelopment: false, // Disable in development if needed
-  environment: Updates.releaseChannel || 'development', // Track environment
-  release: Updates.manifest?.version
+  enabled: !__DEV__,
+  environment: __DEV__ ? 'development' : (Updates.channel || 'production'),
 });
+// Release stays Sentry's default (the one source maps are uploaded for); the
+// OTA update tells apart JS bundles running on the same native build.
+Sentry.setTag('expo-update-id', Updates.updateId ?? 'embedded');
+Sentry.setTag('expo-runtime-version', Updates.runtimeVersion ?? 'unknown');
 
 // Error fallback component for crashes
 const ErrorFallback = () => (
@@ -37,20 +50,17 @@ const ErrorBoundary = Sentry.withErrorBoundary(({ children }) => <>{children}</>
 });
 
 function App() {
-  const [isConnected, setIsConnected] = useState(true);
-  const [showReloadButton, setShowReloadButton] = useState(false);
   const netInfo = useNetInfo();
-  const { error, setError, clearError, setApiError } = useErrorHandler();
+  // NetInfo reports null until its first check finishes; that is not offline.
+  const isConnected = netInfo.isConnected !== false;
+  const { setError, clearError, setApiError } = useErrorHandler();
   const errorHandlerRef = useRef({ setError, clearError, setApiError });
 
   // Keep the screen awake
   useKeepAwake();
 
-  // Monitor network status
+  // Show network status toast only if it changes to disconnected
   useEffect(() => {
-    setIsConnected(netInfo.isConnected);
-    
-    // Show network status toast only if it changes to disconnected
     if (netInfo.isConnected === false) {
       eventEmitter.emit('showToast', {
         type: 'failed',
@@ -113,12 +123,10 @@ function App() {
         </ErrorWrapper>
       </ErrorBoundary>
       
-      {(!isConnected || showReloadButton) && (
-        <Modal visible={true} transparent={true}>
+      {!isConnected && (
+        <Modal visible={true} transparent={true} animationType="fade">
           <View style={styles.modalContainer}>
-            <Text style={styles.modalText}>
-              {!isConnected ? 'Connection Error' : 'App has crashed'}
-            </Text>
+            <Text style={styles.modalText}>Connection Error</Text>
             <Button title="Reload App" onPress={handleReload} />
           </View>
         </Modal>

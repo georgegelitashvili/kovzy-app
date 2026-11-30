@@ -1,11 +1,15 @@
-import React, { useState, useEffect, useContext, useCallback } from "react";
-import { View, StyleSheet } from "react-native";
-import { Text, Button } from "react-native-paper";
-import Background from "../components/generate/Background";
-import Logo from "../components/generate/Logo";
-import SelectOption from "../components/generate/SelectOption";
-import Loader from "../components/generate/loader";
-import { getData, storeData, removeData } from "../helpers/storage";
+import React, { useState, useEffect, useContext, useCallback, useMemo } from "react";
+import { View, Pressable, TextInput, ActivityIndicator, StyleSheet } from "react-native";
+import { Text } from "react-native-paper";
+import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
+import {
+  SignInLayout,
+  ContextCard,
+  PrimaryButton,
+  signInColors as S,
+  useSignInText,
+} from "../components/signin/SignInUi";
+import { storeData, removeData } from "../helpers/storage";
 import { domainValidator } from "../helpers/domainValidator";
 import { AuthContext } from "../context/AuthProvider";
 import axiosInstance from "../apiConfig/apiRequests";
@@ -13,7 +17,7 @@ import { LanguageContext } from "../components/Language";
 import useErrorDisplay from "../hooks/useErrorDisplay";
 
 export const BranchScreen = ({ navigation }) => {
-  const { domain, branchid, setBranchid, intervalId, readRestData, handleError } = useContext(AuthContext);
+  const { domain, branchid, setBranchid, readRestData, handleError } = useContext(AuthContext);
   const { dictionary, userLanguage } = useContext(LanguageContext);
 
   // Always call all hooks at the top level - NEVER conditionally
@@ -26,9 +30,10 @@ export const BranchScreen = ({ navigation }) => {
   const [currentDomain, setCurrentDomain] = useState(domain); // Track current domain for change detection
 
   const { setError, clearError, errorDisplay } = useErrorDisplay({ showInline: true });
+  const t = useSignInText();
+  const [query, setQuery] = useState("");
 
   // Check if domain is invalid (but don't return early)
-  const isDomainInvalid = !domain || domainValidator(domain) !== '';
 
   // Handle domain redirection in useEffect instead of early return
   useEffect(() => {
@@ -148,7 +153,7 @@ export const BranchScreen = ({ navigation }) => {
 
   const onCheckPressed = () => {
     if (selected === null) {
-      setError({ type: "VALIDATION_ERROR", message: "Branch must be chosen!" });
+      setError({ type: "VALIDATION_ERROR", message: t("signin.chooseBranchError", "Choose a branch to continue") });
       return;
     }
     navigation.navigate("Login");
@@ -168,7 +173,6 @@ export const BranchScreen = ({ navigation }) => {
       if (!domainWasCleared) {
         clearError();
       }
-      clearInterval(intervalId);
       setShouldRedirectToDomain(false);
       setCurrentDomain(domain);
       
@@ -206,7 +210,7 @@ export const BranchScreen = ({ navigation }) => {
     console.log('[BranchScreen] Valid domain, setting up API');
     setIsLoading(true); // Start loading when valid domain is detected
     apiOptions();
-  }, [domain, userLanguage, dictionary, intervalId, clearError, apiOptions, currentDomain, showInvalidDomainError]);
+  }, [domain, userLanguage, dictionary, clearError, apiOptions, currentDomain, showInvalidDomainError]);
 
   // Separate effect for API calls when URL is ready
   useEffect(() => {
@@ -215,17 +219,6 @@ export const BranchScreen = ({ navigation }) => {
       branchApi();
     }
   }, [domain, options.url_branches, branchApi]);
-
-  // Cleanup effect when component unmounts or domain changes
-  useEffect(() => {
-    return () => {
-      console.log('[BranchScreen] Cleanup: clearing intervals and cached data');
-      clearInterval(intervalId);
-      // Clear any cached branch data when component unmounts
-      setBranches([]);
-      setBranch([]);
-    };
-  }, [intervalId]);
 
   useEffect(() => {
     const saveSelection = async () => {
@@ -240,53 +233,195 @@ export const BranchScreen = ({ navigation }) => {
         await readRestData();
       }
 
-      clearInterval(intervalId);
     };
 
     saveSelection();
-  }, [domain, selected, userLanguage, branch, setBranchid, readRestData, intervalId]);
+  }, [domain, selected, userLanguage, branch, setBranchid, readRestData]);
+
+  // A shop with a single branch has nothing to choose.
+  useEffect(() => {
+    if (selected === null && branches.length === 1) {
+      setSelected(branches[0].value);
+    }
+  }, [branches, selected]);
+
+  // Search only helps on longer lists.
+  const showSearch = branches.length > 6;
+  const visibleBranches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!showSearch || !q) return branches;
+    return branches.filter((item) => String(item.label).toLowerCase().includes(q));
+  }, [branches, query, showSearch]);
+
+  // The navigator can open straight on this screen, with nothing to go back to.
+  const goToDomain = () => {
+    if (navigation.canGoBack()) {
+      navigation.goBack();
+    } else {
+      navigation.navigate("Domain");
+    }
+  };
+
+  const loading = isLoading || shouldRedirectToDomain;
 
   return (
-    <View style={styles.screen}>
-      {errorDisplay}
-      <Background>
-        <Logo />
-      {isLoading || shouldRedirectToDomain ? (
-        <Loader />
+    <SignInLayout
+      step={2}
+      onBack={goToDomain}
+      banner={errorDisplay ? <View style={styles.banner}>{errorDisplay}</View> : null}
+      header={domain ? <ContextCard icon="web" title={domain} onChange={goToDomain} /> : null}
+      title={t("signin.branchTitle", "Choose your branch")}
+      subtitle={t("signin.branchSubtitle", "Orders and products on this device will be for this branch.")}
+      footer={
+        <PrimaryButton onPress={onCheckPressed} disabled={loading || selected === null}>
+          {t("signin.continue", "Continue")}
+        </PrimaryButton>
+      }
+    >
+      {loading ? (
+        <ActivityIndicator size="large" color={S.ink} style={styles.loader} />
       ) : (
         <>
-          <SelectOption
-            value={selected}
-            onValueChange={(value) => {
-              setSelected(value);
-              clearError();
-            }}
-            items={branches}
-            placeholder={dictionary["pt.chooseBranch"]}
-            keyExtractor={(item) => (item && item.id ? item.id.toString() : '')}
-          />
+          {showSearch && (
+            <View style={styles.search}>
+              <MaterialCommunityIcons name="magnify" size={20} color={S.muted} />
+              <TextInput
+                style={styles.searchInput}
+                placeholder={t("signin.searchBranches", "Search branches")}
+                placeholderTextColor={S.grey}
+                value={query}
+                onChangeText={setQuery}
+                autoCapitalize="none"
+                autoCorrect={false}
+                accessibilityLabel={t("signin.searchBranches", "Search branches")}
+              />
+            </View>
+          )}
 
-          <Button
-            mode="contained"
-            textColor="white"
-            buttonColor="#000"
-            style={styles.button}
-            onPress={onCheckPressed}
-          >
-            {dictionary['save']}
-          </Button>
+          <View style={styles.list} accessibilityRole="radiogroup">
+            {visibleBranches.map((item) => {
+              const on = item.value === selected;
+              return (
+                <Pressable
+                  key={String(item.value)}
+                  onPress={() => {
+                    setSelected(item.value);
+                    clearError();
+                  }}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: on }}
+                  style={({ pressed }) => [styles.card, on && styles.cardOn, pressed && styles.pressed]}
+                >
+                  <View style={[styles.cardIcon, on && styles.cardIconOn]}>
+                    <MaterialCommunityIcons name="storefront-outline" size={20} color={on ? S.coralText : S.muted} />
+                  </View>
+                  <Text style={[styles.cardLabel, on && styles.cardLabelOn]} numberOfLines={2}>{item.label}</Text>
+                  <View style={[styles.radio, on && styles.radioOn]}>
+                    {on && <View style={styles.radioDot} />}
+                  </View>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          {visibleBranches.length === 0 && (
+            <Text style={styles.empty}>{t("signin.noBranches", "No branches found")}</Text>
+          )}
         </>
       )}
-      </Background>
-    </View>
+    </SignInLayout>
   );
 };
 
 const styles = StyleSheet.create({
-  screen: {
-    flex: 1,
+  banner: {
+    paddingHorizontal: 16,
   },
-  button: {
-    marginTop: 17,
+  loader: {
+    marginTop: 32,
+  },
+  search: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    height: 44,
+    paddingLeft: 14,
+    borderRadius: 12,
+    backgroundColor: "#f1f3f5",
+  },
+  searchInput: {
+    flex: 1,
+    height: 44,
+    fontSize: 15,
+    color: S.ink,
+    paddingVertical: 0,
+  },
+  list: {
+    gap: 8,
+  },
+  card: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    minHeight: 64,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: "#e6e8eb",
+    backgroundColor: "#fff",
+  },
+  cardOn: {
+    borderWidth: 2,
+    borderColor: S.ink,
+    paddingHorizontal: 13,
+    backgroundColor: "#fafafb",
+  },
+  cardIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: S.surface,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  cardIconOn: {
+    backgroundColor: S.coralBg,
+  },
+  cardLabel: {
+    flex: 1,
+    fontSize: 16,
+    fontWeight: "500",
+    color: S.ink,
+  },
+  cardLabelOn: {
+    fontWeight: "700",
+  },
+  radio: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 2,
+    borderColor: S.grey,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  radioOn: {
+    borderColor: S.ink,
+  },
+  radioDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: S.ink,
+  },
+  empty: {
+    marginTop: 8,
+    fontSize: 14,
+    color: S.muted,
+    textAlign: "center",
+  },
+  pressed: {
+    opacity: 0.7,
   },
 });

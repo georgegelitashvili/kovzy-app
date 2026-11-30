@@ -1,175 +1,107 @@
-import React, { useState, useEffect, useContext } from 'react';
-import { Text, Button, Divider } from 'react-native-paper';
-import { StyleSheet, View, Keyboard, TouchableWithoutFeedback, Alert, useWindowDimensions } from 'react-native';
+import React, { useState, useEffect, useContext, useMemo, useCallback } from 'react';
 import axiosInstance from "../../apiConfig/apiRequests";
-import Loader from "../generate/loader";
-import { String, LanguageContext } from '../Language';
+import { LanguageContext } from '../Language';
+import {
+  unwrapActionResult,
+  isActionOk,
+  actionErrorMessage,
+  requestErrorMessage,
+  isZapioDeliveryOrder,
+} from "../../utils/orderActionResponse";
+import FinishOrderBody from "./FinishOrderBody";
+import { appAlert } from "../../utils/appAlert";
+import { emitOrderClosed } from "../../utils/orderEvents";
+import eventEmitter from "../../utils/EventEmitter";
+import { translate } from "../products/productsUi";
 
+// Deliveron courier statuses that allow finishing the order (unchanged rule).
+const FINISH_ALLOWED = [2, -1];
+
+const parseDeliveronData = (raw) => {
+  if (raw && typeof raw === "object") return raw;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+};
 
 export default function OrdersModalContent(props) {
-  const { width, height } = useWindowDimensions();
-  const [options, setOptions] = useState(props.options.url_checkOrderStatus);
-  const [acceptOptions, setAcceptOptions] = useState(props.options.url_orderPrepared);
-  const [statusData, setStatusData] = useState({});
-  const [status, setStatus] = useState(false);
-  const [isDisabled, setIsDisabled] = useState(true);
   const [loading, setLoading] = useState(false);
-  const [text, setText] = useState("");
-
+  const [courier, setCourier] = useState(null);
   const { dictionary } = useContext(LanguageContext);
 
-  // Calculate responsive dimensions
-  const isSmallScreen = width < 400;
-  const isMediumScreen = width >= 400 && width < 600;
-  const isLargeScreen = width >= 600;
-  const isLandscape = width > height;
+  // Deliveron is on unless the module reported itself off (-2) or unavailable (-4).
+  const deliveronOn = props.deliveron?.status !== -2 && props.deliveron?.status !== -4;
+  const order = useMemo(
+    () => props.orders?.find((item) => item.id == props.itemId) ?? null,
+    [props.orders, props.itemId]
+  );
+  const deliveronOrderId = useMemo(() => {
+    if (!deliveronOn) return null;
+    return parseDeliveronData(order?.deliveron_data).order_id_deliveron ?? null;
+  }, [deliveronOn, order]);
 
-  const contentPadding = isSmallScreen ? 15 : isMediumScreen ? 18 : 20;
-  const buttonPadding = isSmallScreen ? 5 : isMediumScreen ? 6 : 7;
-  const buttonMargin = isSmallScreen ? 8 : isMediumScreen ? 9 : 10;
-  const titleFontSize = isSmallScreen ? 16 : isMediumScreen ? 17 : 18;
-  const inputFontSize = isSmallScreen ? 13 : 14;
+  const checkCourier = useCallback(() => {
+    if (!deliveronOrderId) {
+      setCourier(null);
+      return undefined;
+    }
+    let cancelled = false;
+    setCourier({ state: "checking", text: "" });
+    axiosInstance.post(props.options.url_checkOrderStatus, { deliveronOrderId })
+      .then((resp) => {
+        if (cancelled) return;
+        const result = resp?.data?.data ?? {};
+        const allowed = FINISH_ALLOWED.includes(Number(result.status));
+        setCourier({ state: allowed ? "ready" : "waiting", text: result.content || "" });
+      })
+      .catch(() => {
+        if (!cancelled) setCourier({ state: "error", text: "" });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [deliveronOrderId, props.options?.url_checkOrderStatus]);
+
+  useEffect(() => checkCourier(), [checkCourier]);
 
   const finishOrder = () => {
     setLoading(true);
-      axiosInstance.post(acceptOptions, statusData.data).then(resp => {
-        if (resp.data.data.status == 0) {
-          setLoading(false);
-          Alert.alert(dictionary["general.alerts"], dictionary['orders.prepared'], [
-            { text: dictionary["okay"], onPress: () => props.hideModal()},
-          ]);
-        }
-      }).catch((error) => {
-        console.log(error);
-      });
-    };
-
-  useEffect(() => {
-    if (props.deliveron?.status !== -2 && props.deliveron?.status !== -4) {
-        props.orders?.map((item) => {
-          if(item.id == props.itemId) {
-            const deliveronId = JSON.parse(item.deliveron_data);
-            if (deliveronId?.length == 0 || deliveronId['order_id_deliveron'] == null) {
-              setIsDisabled(false);
-              setStatusData({...statusData, data: {
-                Orderid: props.itemId,
-              }})
-            }else {
-              setStatusData({...statusData, data: {
-                deliveronOrderId: deliveronId['order_id_deliveron'],
-              }})
-              setStatus(true);
-            }
-          }
-        })
-      } else {
-        setStatusData({...statusData, data: {
-          Orderid: props.itemId,
-        }
+    axiosInstance.post(props.options.url_orderPrepared, { Orderid: props.itemId }).then(resp => {
+      setLoading(false);
+      const result = unwrapActionResult(resp);
+      if (isActionOk(result)) {
+        // Done: close, confirm with a toast, and take the order off the list now.
+        props.hideModal();
+        eventEmitter.emit("showToast", {
+          type: "success",
+          title: translate(dictionary, "orders.finishedToast", "Order #{id} finished", { id: props.itemId }),
         });
-        setIsDisabled(false);
+        emitOrderClosed(props.itemId);
+        return;
       }
-    }, [props.itemId, props.deliveron?.status])
-
-    useEffect(() => {
-      if(status) {
-        axiosInstance.post(options, statusData.data).then(resp => {
-          setText(resp.data.data.content);
-          if (resp.data.data.status == 2 || resp.data.data.status == -1) {
-            setIsDisabled(false);
-            setStatusData({
-              ...statusData, data: {
-                Orderid: props.itemId,
-              }
-            });
-          } else {
-            setIsDisabled(true);
-          }
-        });
-        setStatus(false);
-      }
-    }, [status])
-
-    return (
-        <TouchableWithoutFeedback onPress={() => Keyboard.dismiss()}>
-        <View style={[styles.content, { padding: contentPadding }]}>
-          {loading ? <Loader /> : null}
-          <Text textColor="black" style={[styles.contentTitle, { fontSize: titleFontSize }]}>
-            {dictionary['orders.finishingWarning']}
-          </Text>
-
-          <Divider />
-          <Text textColor="black" style={[styles.contentTitle, { fontSize: titleFontSize }]}>
-            {text}
-          </Text>
-          <Divider />
-
-          <View style={styles.buttonModal}>
-              <Button 
-                disabled={isDisabled} 
-                mode="contained" 
-                textColor="white" 
-                style={[
-                  styles.buttonAccept, 
-                  { 
-                    padding: buttonPadding,
-                    marginRight: buttonMargin 
-                  }
-                ]}  
-                onPress={finishOrder}
-              >
-                {dictionary['orders.finish']}
-              </Button>
-
-              <Button 
-                mode="contained" 
-                textColor="white" 
-                style={[
-                  styles.buttonClose, 
-                  { padding: buttonPadding }
-                ]} 
-                onPress={props.hideModal}
-              >
-                {dictionary['close']}
-              </Button>
-          </View>
-        </View>
-        </TouchableWithoutFeedback>
-    );
+      appAlert(dictionary["general.alerts"], actionErrorMessage(result, dictionary), [
+        { text: dictionary["okay"], onPress: () => props.hideModal()},
+      ], { kind: "error" });
+    }).catch((error) => {
+      setLoading(false);
+      appAlert(dictionary["general.alerts"], requestErrorMessage(error, dictionary), [
+        { text: dictionary["okay"], onPress: () => props.hideModal()},
+      ], { kind: "error" });
+    });
   };
 
-
-  const styles = StyleSheet.create({
-    content: {
-      width: '100%',
-    },
-    contentTitle: {
-      width: '100%',
-      marginTop: 20,
-      marginBottom: 20,
-      fontWeight: "500",
-    },
-    contentInput: {
-      width: "100%",
-      marginBottom: 25,
-      paddingLeft: 1,
-    },
-    buttonModal: {
-      flexDirection: "row",
-      justifyContent: "space-around",
-      paddingTop: 20,
-      flexWrap: "wrap",
-    },
-    buttonAccept: {
-      justifyContent: "space-between",
-      backgroundColor: "#2fa360",
-      borderRadius: 8,
-      minWidth: 100,
-    },
-    buttonClose: {
-      justifyContent: "space-between",
-      backgroundColor: "#6c757d",
-      borderRadius: 8,
-      minWidth: 100,
-    }
-  });
+  return (
+    <FinishOrderBody
+      courier={courier}
+      onRecheckCourier={checkCourier}
+      zapioDelivery={isZapioDeliveryOrder(order)}
+      loading={loading}
+      onCancel={props.hideModal}
+      onConfirm={finishOrder}
+      dictionary={dictionary}
+    />
+  );
+}

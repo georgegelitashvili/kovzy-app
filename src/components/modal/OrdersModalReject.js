@@ -1,137 +1,86 @@
-import React, { useState, useEffect, useContext } from 'react';
-import { Text, Button } from 'react-native-paper';
-import { StyleSheet, View, Keyboard, TouchableWithoutFeedback, Alert, useWindowDimensions } from 'react-native';
+import React, { useState, useEffect, useContext, useMemo } from 'react';
 import axiosInstance from "../../apiConfig/apiRequests";
-import Loader from "../generate/loader";
-import { String, LanguageContext } from '../Language';
+import { LanguageContext } from '../Language';
+import { unwrapActionResult, isActionOk, actionErrorMessage, requestErrorMessage } from "../../utils/orderActionResponse";
+import RejectOrderBody from "./RejectOrderBody";
+import { appAlert } from "../../utils/appAlert";
+import { emitOrderClosed } from "../../utils/orderEvents";
+import eventEmitter from "../../utils/EventEmitter";
+import { translate } from "../products/productsUi";
 
+const NO_PHONE = "not provided";
+
+const parseDeliveronData = (raw) => {
+  if (raw && typeof raw === "object") return raw;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+};
 
 export default function OrdersModalContent(props) {
-  const { width, height } = useWindowDimensions();
   const [orderData, setOrderData] = useState({});
   const [loading, setLoading] = useState(false);
   const { dictionary } = useContext(LanguageContext);
 
-  // Calculate responsive dimensions
-  const isSmallScreen = width < 400;
-  const isMediumScreen = width >= 400 && width < 600;
-  const isLargeScreen = width >= 600;
-  const isLandscape = width > height;
-
-  const contentPadding = isSmallScreen ? 15 : isMediumScreen ? 18 : 20;
-  const buttonPadding = isSmallScreen ? 5 : isMediumScreen ? 6 : 7;
-  const buttonMargin = isSmallScreen ? 8 : isMediumScreen ? 9 : 10;
-  const titleFontSize = isSmallScreen ? 16 : isMediumScreen ? 17 : 18;
-  const inputFontSize = isSmallScreen ? 13 : 14;
+  // Deliveron is on unless the module reported itself off (-2) or unavailable (-4).
+  const deliveronOn = props.deliveron?.status !== -2 && props.deliveron?.status !== -4;
+  const order = useMemo(
+    () => props.orders?.find((item) => item.id == props.itemId) ?? null,
+    [props.orders, props.itemId]
+  );
+  const deliveronData = useMemo(() => parseDeliveronData(order?.deliveron_data), [order]);
+  const courierBooked = deliveronOn && !!deliveronData.order_id_deliveron;
 
   const rejectOrder = () => {
     setLoading(true);
     axiosInstance.post(props.options.url_rejectOrder, orderData.data).then(resp => {
-      console.log(resp.data);
-      if (resp.data.data?.status == 0 || resp.data.data?.status == -1) {
-        setLoading(false);
-        Alert.alert(dictionary["general.alerts"], dictionary['orders.declined'], [
-            { text: dictionary["okay"], onPress: () => props.hideModal()},
-          ]);
-        }
-      });
-    };
-
-  useEffect(() => {
-    if (props.deliveron?.status !== -2 && props.deliveron?.status !== -4) {
-      props.orders?.map((item) => {
-        if (item.id == props.itemId) {
-          const deliveronId = JSON.parse(item.deliveron_data);
-          setOrderData({
-            ...orderData, data: {
-              Orderid: props.itemId,
-              deliveronOrderId: deliveronId['order_id_deliveron'] ?? null,
-              PendingOrders: props.PendingOrders
-            }
-          })
-        }
-      })
-    } else {
-      setOrderData({
-        ...orderData, data: {
-          Orderid: props.itemId,
-          PendingOrders: props.PendingOrders
-        }
-      })
-    }
-  }, [props.itemId, props.deliveron.status])
-
-    return (
-        <TouchableWithoutFeedback onPress={() => Keyboard.dismiss()}>
-        <View style={[styles.content, { padding: contentPadding }]}>
-          {loading ? <Loader /> : null}
-          <Text textColor="black" style={[styles.contentTitle, { fontSize: titleFontSize }]}>
-            {dictionary['orders.rejectionWarning']}
-          </Text>
-
-            <View style={styles.buttonModal}>
-              <Button 
-                mode="contained" 
-                textColor="white" 
-                style={[
-                  styles.buttonReject, 
-                  { 
-                    padding: buttonPadding,
-                    marginRight: buttonMargin 
-                  }
-                ]} 
-                onPress={rejectOrder}
-              >
-                {dictionary['orders.reject']}
-              </Button>
-              <Button 
-                mode="contained" 
-                textColor="white" 
-                style={[
-                  styles.buttonClose, 
-                  { padding: buttonPadding }
-                ]} 
-                onPress={props.hideModal}
-              >
-                {dictionary['close']}
-              </Button>
-          </View>
-        </View>
-        </TouchableWithoutFeedback>
-    );
+      setLoading(false);
+      const result = unwrapActionResult(resp);
+      // -1 here means the order was already refunded: treat it as declined.
+      if (isActionOk(result) || Number(result?.status) === -1) {
+        // Done: close, confirm with a toast, and take the order off the list now.
+        props.hideModal();
+        eventEmitter.emit("showToast", {
+          type: "info",
+          title: translate(dictionary, "orders.rejectedToast", "Order #{id} rejected", { id: props.itemId }),
+        });
+        emitOrderClosed(props.itemId);
+        return;
+      }
+      appAlert(dictionary["general.alerts"], actionErrorMessage(result, dictionary), [
+        { text: dictionary["okay"], onPress: () => props.hideModal()},
+      ], { kind: "error" });
+    }).catch(error => {
+      setLoading(false);
+      appAlert(dictionary["general.alerts"], requestErrorMessage(error, dictionary), [
+        { text: dictionary["okay"], onPress: () => props.hideModal()},
+      ], { kind: "error" });
+    });
   };
 
+  useEffect(() => {
+    setOrderData({
+      data: {
+        Orderid: props.itemId,
+        ...(deliveronOn ? { deliveronOrderId: deliveronData.order_id_deliveron ?? null } : {}),
+        PendingOrders: props.PendingOrders,
+      },
+    });
+  }, [props.itemId, deliveronOn, deliveronData, props.PendingOrders]);
 
-  const styles = StyleSheet.create({
-    content: {
-      width: '100%',
-    },
-    contentTitle: {
-      width: '100%',
-      marginTop: 20,
-      marginBottom: 20,
-      fontWeight: "500",
-    },
-    contentInput: {
-      width: "100%",
-      marginBottom: 25,
-      paddingLeft: 1,
-    },
-    buttonModal: {
-      flexDirection: "row",
-      justifyContent: "space-around",
-      flexWrap: "wrap",
-    },
-    buttonReject: {
-      justifyContent: "space-between",
-      backgroundColor: "#f14c4c",
-      borderRadius: 8,
-      minWidth: 100,
-    },
-    buttonClose: {
-      justifyContent: "space-between",
-      backgroundColor: "#6c757d",
-      borderRadius: 8,
-      minWidth: 100,
-    }
-  });
+  return (
+    <RejectOrderBody
+      order={order}
+      currency={props.currency}
+      smsAvailable={!!order?.phone_number && order.phone_number !== NO_PHONE}
+      courier={courierBooked ? (deliveronData.name || deliveronData.companyName || true) : null}
+      loading={loading}
+      onCancel={props.hideModal}
+      onConfirm={rejectOrder}
+      dictionary={dictionary}
+    />
+  );
+}

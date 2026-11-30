@@ -80,7 +80,7 @@ const Header = ({ options, navigation, route, showDrawer = false }) => {
 };
 
 export const AuthNavigator = ({ initialRouteName }) => {
-  const { dictionary, userLanguage } = useContext(LanguageContext);
+  const { dictionary } = useContext(LanguageContext);
 
   return (
     <Stack.Navigator
@@ -98,7 +98,9 @@ export const AuthNavigator = ({ initialRouteName }) => {
         name="Domain"
         options={{
           headerTitle: dictionary["domains.addDomain"],
-          headerLeft: () => null
+          headerLeft: () => null,
+          // The sign-in screens draw their own top bar (back, step bar).
+          headerShown: false,
         }}
         component={DomainScreen}
       />
@@ -106,6 +108,7 @@ export const AuthNavigator = ({ initialRouteName }) => {
         name="Branch"
         options={{
           headerTitle: dictionary["branches.branches"],
+          headerShown: false,
         }}
         component={BranchScreen}
       />
@@ -113,6 +116,7 @@ export const AuthNavigator = ({ initialRouteName }) => {
         name="Login"
         options={{
           headerTitle: dictionary["nav.auth"],
+          headerShown: false,
         }}
         component={LoginScreen}
       />
@@ -133,7 +137,7 @@ export const OrdersNavigator = () => {
         ...route.params?.options, // Pass route params as options
       })}
     >
-      <Stack.Screen name="Order" options={{ headerShown: false, unmountOnBlur: true }} component={Orders} />
+      <Stack.Screen name="Order" options={{ headerShown: false }} component={Orders} />
     </Stack.Navigator>
   );
 };
@@ -151,9 +155,7 @@ export const QrOrdersNavigator = () => {
       <Stack.Screen 
         name="QrOrdersScreen"
         options={{ 
-          headerShown: false,
-          unmountOnBlur: true 
-        }} 
+          headerShown: false }} 
         component={QrOrders} 
       />
     </Stack.Navigator>
@@ -175,7 +177,7 @@ export const ReportsNavigator = () => {
     >
       <Stack.Screen 
         name="ReportsScreen" 
-        options={{ headerShown: false, unmountOnBlur: true }} 
+        options={{ headerShown: false }} 
         component={Reports} 
       />
     </Stack.Navigator>
@@ -197,7 +199,7 @@ export const ProductsNavigator = () => {
         ...route.params?.options, // Pass route params as options
       })}
     >
-      <Stack.Screen name="Product" options={{ headerShown: false, unmountOnBlur: true }} component={Products} />
+      <Stack.Screen name="Product" options={{ headerShown: false }} component={Products} />
       <Stack.Screen
         name="ProductsDetail"
         component={ProductsDetail}
@@ -205,7 +207,6 @@ export const ProductsNavigator = () => {
           headerTitle: dictionary["prod.customizable"],
           headerStyle: { marginTop: 0 },
           headerContentStyle: { fontSize: 10 },
-          unmountOnBlur: true,
           ...route.params?.options, // Pass route params as options
         })}
       />
@@ -233,7 +234,7 @@ export const SettingsNavigator = () => {
     >
       <Stack.Screen
         name="Setting"
-        options={{ headerShown: false, unmountOnBlur: true }}
+        options={{ headerShown: false }}
         component={SettingsScreen}
       />
       <Stack.Screen
@@ -244,7 +245,6 @@ export const SettingsNavigator = () => {
             headerTitle: dictionary['sound'],
             headerStyle: { marginTop: 0 },
             headerContentStyle: { fontSize: 10 },
-            unmountOnBlur: true,
             ...options, // Pass route params as options without key
           };
         }}

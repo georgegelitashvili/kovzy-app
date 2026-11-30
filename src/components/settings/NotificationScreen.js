@@ -1,41 +1,33 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { View, FlatList, StyleSheet, TouchableOpacity, TouchableWithoutFeedback } from 'react-native';
-import { Card, Text } from 'react-native-paper';
-import { Audio } from 'expo-av';
-import { Feather } from '@expo/vector-icons';
+import React, { useState, useEffect, useCallback, useRef, useContext } from 'react';
+import { View, FlatList, StyleSheet, Pressable } from 'react-native';
+import { Text } from 'react-native-paper';
+import { createAudioPlayer } from 'expo-audio';
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect } from '@react-navigation/native';
 import useErrorDisplay from '../../hooks/useErrorDisplay';
+import { LanguageContext } from '../Language';
+import { productColors as C, translate } from '../products/productsUi';
+import { NOTIFICATION_SOUNDS, DEFAULT_SOUND_ID } from '../../utils/notificationSounds';
+import notificationManager from '../../utils/NotificationManager';
+import useListBottomPadding from "../../utils/useListBottomPadding";
 
-const musicList = [
-    { id: '1', title: 'Plucky', source: require('../../assets/audio/plucky.mp3') },
-    { id: '2', title: 'Order', source: require('../../assets/audio/order.mp3') },
-    { id: '3', title: 'Definite', source: require('../../assets/audio/definite-555.mp3') },
-    { id: '4', title: 'Joyous chime', source: require('../../assets/audio/joyous-chime-notification.mp3') },
-    { id: '5', title: 'Light hearted tone', source: require('../../assets/audio/light-hearted-message-tone.mp3') },
-    { id: '6', title: 'Notification pretty good', source: require('../../assets/audio/notification-pretty-good.mp3') },
-    { id: '7', title: 'Pristine', source: require('../../assets/audio/pristine-609.mp3') },
-    { id: '8', title: 'Relax tone', source: require('../../assets/audio/relax-message-tone.mp3') },
-];
+const musicList = NOTIFICATION_SOUNDS;
 
 const NotificationScreen = () => {
     const soundRef = useRef(null);
     const [playingMusicId, setPlayingMusicId] = useState(null);
     const [selectedMusic, setSelectedMusic] = useState(null);
-    const [pressedCardId, setPressedCardId] = useState(null);
+    const { dictionary } = useContext(LanguageContext);
+    const listBottom = useListBottomPadding();
+    const t = useCallback((key, fallback, vars) => translate(dictionary, key, fallback, vars), [dictionary]);
     const { errorDisplay, setError, clearError } = useErrorDisplay({ showInline: true, style: styles.errorDisplay });
 
     useEffect(() => {
         const loadSavedMusic = async () => {
             try {
                 const savedMusicId = await AsyncStorage.getItem('selectedMusicId');
-                if (savedMusicId) {
-                    setSelectedMusic(savedMusicId);
-                    setPlayingMusicId(savedMusicId);
-                } else {
-                    setSelectedMusic('1');
-                    setPlayingMusicId('1');
-                }
+                setSelectedMusic(savedMusicId || DEFAULT_SOUND_ID);
             } catch (error) {
                 console.log('Error loading saved music:', error);
                 setError('STORAGE_ERROR', 'Failed to load notification preferences');
@@ -46,59 +38,53 @@ const NotificationScreen = () => {
 
     useEffect(() => {
         return () => {
-            if (soundRef.current) {
-                soundRef.current.unloadAsync().catch(() => { });
-                soundRef.current = null;
-            }
+            releasePlayer();
         };
     }, []);
 
+    // Leaving the screen stops a preview.
     useFocusEffect(
         useCallback(() => {
             return () => {
-                if (soundRef.current) {
-                    soundRef.current.getStatusAsync()
-                        .then(status => {
-                            if (status.isLoaded) {
-                                soundRef.current.stopAsync().catch(() => { });
-                            }
-                        })
-                        .catch(() => { });
-                    setPlayingMusicId(null);
-                }
+                releasePlayer();
+                setPlayingMusicId(null);
             };
         }, [])
     );
 
-    const onPlaySound = async (musicId, source) => {
-        try {
-            if (soundRef.current) {
-                const status = await soundRef.current.getStatusAsync();
-                if (status.isLoaded) {
-                    await soundRef.current.stopAsync();
-                    await soundRef.current.unloadAsync();
-                }
-                soundRef.current = null;
-            }
+    // Previews use createAudioPlayer, which is never released on its own.
+    function releasePlayer() {
+        const player = soundRef.current;
+        soundRef.current = null;
+        if (player) {
+            player.pause();
+            player.remove();
+        }
+    }
 
-            if (playingMusicId === musicId) {
+    // Play `musicId`, or stop it when it is already playing (unless `forcePlay`).
+    const onPlaySound = async (musicId, source, { forcePlay = false } = {}) => {
+        try {
+            releasePlayer();
+
+            if (playingMusicId === musicId && !forcePlay) {
                 setPlayingMusicId(null);
                 return;
             }
 
-            const { sound: newSound } = await Audio.Sound.createAsync(source);
-            soundRef.current = newSound;
+            const player = createAudioPlayer(source);
+            soundRef.current = player;
             setPlayingMusicId(musicId);
 
-            await newSound.playAsync();
-
-            newSound.setOnPlaybackStatusUpdate((status) => {
+            player.addListener('playbackStatusUpdate', (status) => {
                 if (status.didJustFinish) {
-                    setPlayingMusicId(null);
+                    setPlayingMusicId((current) => (current === musicId ? null : current));
                 }
             });
+            player.play();
         } catch (error) {
             console.log('Error playing sound:', error);
+            setPlayingMusicId(null);
             setError('AUDIO_ERROR', 'Failed to play the sound');
         }
     };
@@ -112,117 +98,195 @@ const NotificationScreen = () => {
         } catch (error) {
             console.log('Error saving selected music:', error);
             setError('STORAGE_ERROR', 'Failed to save notification preferences');
+            return;
         }
+        // Push notifications ring while the app is closed, so the backend has
+        // to know the new sound too. A failure here is retried on next launch.
+        notificationManager.updateSound().catch((error) => {
+            console.log('Error sending notification sound to backend:', error);
+        });
     };
 
-    const handleCardPress = (item) => {
+    // Choosing a sound also plays it, so the merchant hears what they picked.
+    const handleSelect = (item) => {
         onSelectMusic(item.id, item.title);
-        onPlaySound(item.id, item.source);
+        onPlaySound(item.id, item.source, { forcePlay: true });
     };
 
-    const handleOutsidePress = async () => {
-        if (soundRef.current) {
-            try {
-                const status = await soundRef.current.getStatusAsync();
-                if (status.isLoaded) {
-                    await soundRef.current.stopAsync();
-                }
-                setPlayingMusicId(null);
-            } catch (error) {
-                console.log('Error stopping sound on outside press:', error);
-            }
-        }
-    };
+    const renderItem = ({ item, index }) => {
+        const selected = selectedMusic === item.id;
+        const playing = playingMusicId === item.id;
+        const first = index === 0;
+        const last = index === musicList.length - 1;
 
-    const handlePressIn = (id) => {
-        setPressedCardId(id);
-    };
-
-    const handlePressOut = () => {
-        setPressedCardId(null);
+        return (
+            <View style={[styles.row, first && styles.rowFirst, last ? styles.rowLast : styles.rowDivider, selected && styles.rowSelected]}>
+                <Pressable
+                    style={({ pressed }) => [styles.selectArea, pressed && styles.pressed]}
+                    onPress={() => handleSelect(item)}
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked: selected }}
+                >
+                    <View style={[styles.radio, selected && styles.radioOn]}>
+                        {selected && <View style={styles.radioDot} />}
+                    </View>
+                    <View style={styles.titleBlock}>
+                        <Text style={[styles.title, selected && styles.titleSelected]}>{item.title}</Text>
+                        {playing && <Text style={styles.playingText}>{t('st.playing', 'Playing…')}</Text>}
+                    </View>
+                </Pressable>
+                <Pressable
+                    style={({ pressed }) => [styles.playButton, playing && styles.playButtonActive, pressed && styles.pressed]}
+                    onPress={() => onPlaySound(item.id, item.source)}
+                    accessibilityRole="button"
+                    accessibilityLabel={playing
+                        ? t('st.stop', 'Stop {name}', { name: item.title })
+                        : t('st.play', 'Play {name}', { name: item.title })}
+                >
+                    <MaterialCommunityIcons
+                        name={playing ? 'stop' : 'play'}
+                        size={22}
+                        color={playing ? C.greenText : C.text}
+                    />
+                </Pressable>
+            </View>
+        );
     };
 
     return (
-        <TouchableWithoutFeedback onPress={handleOutsidePress}>
-            <View style={styles.container}>
-                {errorDisplay}
-                <FlatList
-                    data={musicList}
-                    keyExtractor={(item) => item.id}
-                    renderItem={({ item }) => (
-                        <TouchableOpacity
-                            onPressIn={() => handlePressIn(item.id)}
-                            onPressOut={handlePressOut}
-                            onPress={() => handleCardPress(item)}
-                        >
-                            <Card
-                                style={[
-                                    styles.card,
-                                    pressedCardId === item.id ? styles.cardPressed : {}
-                                ]}
-                            >
-                                <Card.Content style={styles.cardContent}>
-                                    <View style={styles.titleContainer}>
-                                        <Text style={styles.title}>{item.title}</Text>
-                                        <View style={styles.checkboxContainer}>
-                                            {selectedMusic === item.id && (
-                                                <Feather name="check" size={24} color="#007AFF" />
-                                            )}
-                                        </View>
-                                    </View>
-                                </Card.Content>
-                            </Card>
-                        </TouchableOpacity>
-                    )}
-                    contentContainerStyle={styles.list}
-                />
-            </View>
-        </TouchableWithoutFeedback>
+        <View style={styles.container}>
+            {errorDisplay}
+            <FlatList
+                data={musicList}
+                keyExtractor={(item) => item.id}
+                renderItem={renderItem}
+                extraData={[selectedMusic, playingMusicId, dictionary]}
+                contentContainerStyle={[styles.list, { paddingBottom: 8 + listBottom }]}
+                ListHeaderComponent={
+                    <View style={styles.tip}>
+                        <MaterialCommunityIcons name="information-outline" size={18} color={C.darkBlue} />
+                        <Text style={styles.tipText}>
+                            {t('st.soundTip', 'Plays when a new order arrives. Keep the phone off silent so you don’t miss orders.')}
+                        </Text>
+                    </View>
+                }
+                style={styles.flatList}
+                accessibilityRole="radiogroup"
+            />
+        </View>
     );
 };
 
 const styles = StyleSheet.create({
     container: {
         flex: 1,
-        backgroundColor: '#F5F5F5',
+        backgroundColor: C.screen,
     },
-    list: {
-        paddingHorizontal: 15,
-        paddingVertical: 10,
-    },
-    card: {
-        marginBottom: 10,
-        borderRadius: 8,
-        elevation: 2,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 1 },
-        shadowOpacity: 0.1,
-        shadowRadius: 2,
-    },
-    cardPressed: {
-        elevation: 1,
-        shadowOpacity: 0.05,
-    },
-    cardContent: {
-        paddingVertical: 10,
-        paddingHorizontal: 15,
-    },
-    titleContainer: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-    },
-    title: {
-        fontSize: 16,
-        fontWeight: 'bold',
-        color: '#333333',
+    flatList: {
         flex: 1,
     },
-    checkboxContainer: {
-        justifyContent: 'center',
+    list: {
+        padding: 12,
+        paddingBottom: 32,
+    },
+    tip: {
+        flexDirection: 'row',
+        gap: 10,
+        padding: 12,
+        marginBottom: 12,
+        borderRadius: 14,
+        backgroundColor: C.chipBg,
+    },
+    tipText: {
+        flex: 1,
+        fontSize: 13,
+        lineHeight: 18,
+        color: C.darkBlue,
+    },
+    row: {
+        flexDirection: 'row',
         alignItems: 'center',
-        height: 24,
-        width: 24,
+        minHeight: 60,
+        paddingRight: 8,
+        backgroundColor: C.card,
+        borderLeftWidth: 1,
+        borderRightWidth: 1,
+        borderColor: C.cardBorder,
+    },
+    rowFirst: {
+        borderTopWidth: 1,
+        borderTopLeftRadius: 18,
+        borderTopRightRadius: 18,
+    },
+    rowLast: {
+        borderBottomWidth: 1,
+        borderBottomLeftRadius: 18,
+        borderBottomRightRadius: 18,
+    },
+    rowDivider: {
+        borderBottomWidth: 1,
+        borderBottomColor: C.dividerSoft,
+    },
+    rowSelected: {
+        backgroundColor: '#f5f9fe',
+    },
+    selectArea: {
+        flex: 1,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 12,
+        minHeight: 60,
+        paddingLeft: 14,
+        paddingRight: 8,
+    },
+    radio: {
+        width: 22,
+        height: 22,
+        borderRadius: 11,
+        borderWidth: 2,
+        borderColor: C.grey,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    radioOn: {
+        borderColor: C.linkBlue,
+    },
+    radioDot: {
+        width: 10,
+        height: 10,
+        borderRadius: 5,
+        backgroundColor: C.linkBlue,
+    },
+    titleBlock: {
+        flex: 1,
+        gap: 1,
+    },
+    title: {
+        fontSize: 15,
+        fontWeight: '500',
+        color: C.text,
+    },
+    titleSelected: {
+        fontWeight: '600',
+    },
+    playingText: {
+        fontSize: 12,
+        fontWeight: '600',
+        color: C.greenText,
+    },
+    playButton: {
+        width: 44,
+        height: 44,
+        borderRadius: 22,
+        backgroundColor: '#f1f3f5',
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    playButtonActive: {
+        backgroundColor: C.greenBg,
+    },
+    pressed: {
+        opacity: 0.7,
     },
     errorDisplay: {
         zIndex: 1000,

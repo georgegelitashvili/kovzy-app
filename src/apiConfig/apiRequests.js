@@ -1,6 +1,5 @@
 import axios from 'axios';
 import * as SecureStore from 'expo-secure-store';
-import { removeData } from "../helpers/storage";
 import eventEmitter from "../utils/EventEmitter";
 import { getSecureData } from '../helpers/storage';
 import NetInfo from '@react-native-community/netinfo';
@@ -16,11 +15,34 @@ import {
 const shouldSkipConnectionMonitor = (url = '') =>
   /\/auth\/login(?:\/|\?|$)|\/checkDomain(?:\/|\?|$)|\/branches(?:\/|\?|$)/i.test(url);
 
-const cache = new Map();
-const CACHE_DURATION = 5 * 60 * 1000;
 const RETRY_DELAY = 200;
 const MAX_RETRIES = 1;
 const INITIAL_TIMEOUT = 5000;
+// Order actions (accept, reject/refund, Zapio capture, cart edits) can take
+// longer than a list read; timing them out early made the app report a
+// failure for an action the server then completed.
+const ACTION_TIMEOUT = 20000;
+
+// Requests that only read data. Only these are retried automatically: every
+// endpoint is a POST, and retrying an accept, refund or capture after a
+// timeout could run it twice on the server.
+const READ_ONLY_ENDPOINT =
+  /\/(get[A-Z]\w*|branchStatus|deliveronStatus|languages|branches|checkDomain|checkOrderStatus|auth\/authorized)(?:[/?]|$)/;
+const isReadOnlyRequest = (config) =>
+  config?.method === 'get' || READ_ONLY_ENDPOINT.test(config?.url || '');
+
+// The auth token, kept in memory so each request doesn't read the keystore.
+// `undefined` = not loaded yet; `null` = signed out.
+let authToken;
+export const setAuthToken = (token) => {
+  authToken = token || null;
+};
+const getAuthToken = async () => {
+  if (authToken === undefined) {
+    authToken = (await getSecureData('token')) || null;
+  }
+  return authToken;
+};
 
 const devLog = (...args) => {
   if (__DEV__) {
@@ -212,8 +234,11 @@ const detectSpecificError = async (error, url) => {
     devLog('NetInfo check failed:', netError);
   }
 
-  // 8. Enhanced domain analysis for ERR_NETWORK without external dependencies
-  if (url && errorCode === 'ERR_NETWORK') {
+  // 8. Guess "invalid domain" from the host name, only while the merchant is
+  // typing a shop address (domain check, branches, login). For a shop that
+  // already works, a network error means the server or network is down, and
+  // calling it an invalid domain sent merchants the wrong way.
+  if (url && errorCode === 'ERR_NETWORK' && shouldSkipConnectionMonitor(url)) {
     try {
       const urlObj = new URL(url);
       const domain = urlObj.hostname;
@@ -296,21 +321,11 @@ const axiosInstance = axios.create({
   }
 });
 
-// Clear expired cache entries
-const clearCache = () => {
-  const now = Date.now();
-  for (const [key, value] of cache.entries()) {
-    if (now - value.timestamp > CACHE_DURATION) {
-      cache.delete(key);
-    }
-  }
-};
-
-setInterval(clearCache, CACHE_DURATION);
-
+// Only a definite "offline" blocks a request. NetInfo reports `null` while it
+// is still checking reachability (every app start), which is not offline.
 const checkInternetConnection = async () => {
   const netInfo = await NetInfo.fetch();
-  return netInfo.isConnected && netInfo.isInternetReachable;
+  return netInfo.isConnected !== false && netInfo.isInternetReachable !== false;
 };
 
 const handleApiError = async (error, dictionary) => {
@@ -471,7 +486,9 @@ const handleApiError = async (error, dictionary) => {
 axiosInstance.interceptors.request.use(
   async (config) => {
     try {
-      clearCache();
+      if (!isReadOnlyRequest(config) && (!config.timeout || config.timeout === INITIAL_TIMEOUT)) {
+        config.timeout = ACTION_TIMEOUT;
+      }
 
       // Pre-validate domain before making request
       if (config.url && !isValidDomain(config.url)) {
@@ -488,7 +505,7 @@ axiosInstance.interceptors.request.use(
         throw customError;
       }
 
-      const token = await getSecureData('token');
+      const token = await getAuthToken();
       if (token) {
         config.headers.Authorization = `Bearer ${token}`;
       }
@@ -531,13 +548,6 @@ axiosInstance.interceptors.response.use(
       reportConnectionSuccess();
     }
 
-    if (response.config.method === 'get') {
-      const cacheKey = `${response.config.url}${JSON.stringify(response.config.params || {})}`;
-      cache.set(cacheKey, {
-        data: response.data,
-        timestamp: Date.now()
-      });
-    }
     return response;
   },
   async (error) => {
@@ -565,7 +575,6 @@ axiosInstance.interceptors.response.use(
       
       // Check errorMsg for session expired vs invalid credentials (supports new error format)
       const errorMsg = error.response?.data?.error?.message || error.response?.error?.message || "";
-      const errorCode = error.response?.data?.error?.code || null;
       
       // If errorMsg contains 'სესია' or 'session' and does NOT contain 'match', 'credentials', 'user', treat as session expired
       if (
@@ -574,6 +583,7 @@ axiosInstance.interceptors.response.use(
         !/(match|credentials|user|password|auth|პაროლ|მომხმარებ)/i.test(errorMsg)
       ) {
         try {
+          setAuthToken(null);
           await SecureStore.deleteItemAsync('token');
           await SecureStore.deleteItemAsync('user');
           await SecureStore.deleteItemAsync('credentials');
@@ -585,10 +595,11 @@ axiosInstance.interceptors.response.use(
       return Promise.reject(await handleApiError(error, dictionary));
     }
 
-    // Enhanced retry logic - but don't retry invalid domain errors
+    // Retry transient failures of read-only requests only (see READ_ONLY_ENDPOINT).
     if (originalRequest &&
+      isReadOnlyRequest(originalRequest) &&
       (!error.response || error.response.status >= 500 ||
-        error.code === 'ECONNABORTED' || error.message.includes('Network Error')) &&
+        error.code === 'ECONNABORTED' || error.message?.includes('Network Error')) &&
       error.code !== 'INVALID_DOMAIN') { // Don't retry invalid domains
 
       originalRequest._retry = (originalRequest._retry || 0) + 1;

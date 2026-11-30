@@ -6,12 +6,14 @@ import { CustomTabBar } from "./components/CustomTabBar";
 
 const Tab = createMaterialTopTabNavigator();
 
-export default function TabContent(props) {
+export default function TabContent() {
   const { dictionary } = useContext(LanguageContext);
 
   return (
     <Tab.Navigator
       screenOptions={{
+        // Load a log tab only when it is opened, not both on entering Reports.
+        lazy: true,
         tabBarLabelStyle: {
           fontSize: 15,
         },
@@ -29,12 +31,12 @@ export default function TabContent(props) {
       <Tab.Screen
         name="OnlineOrdersLogs"
         component={OrdersListOnline}
-        options={{ tabBarLabel: dictionary["filter.onlineOrder"], unmountOnBlur: true }}
+        options={{ tabBarLabel: dictionary["filter.onlineOrder"] }}
       />
       <Tab.Screen
         name="QrOrdersLogs"
         component={OrdersListQr}
-        options={{ tabBarLabel: dictionary["filter.qrOrder"], unmountOnBlur: true }}
+        options={{ tabBarLabel: dictionary["filter.qrOrder"] }}
       />
     </Tab.Navigator>
   );

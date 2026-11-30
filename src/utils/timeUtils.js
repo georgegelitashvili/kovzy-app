@@ -1,18 +1,18 @@
 import axiosInstance from "../apiConfig/apiRequests";
-import { Alert } from "react-native";
+import { appAlert } from "./appAlert";
 
-export const parseTimeToMinutes = (time) => {
+const parseTimeToMinutes = (time) => {
   const [hours, minutes, seconds] = time.split(':').map(Number);
   return hours * 60 + minutes + (seconds || 0) / 60;
 };
 
-export const formatDateToLocal = (date) => {
+const formatDateToLocal = (date) => {
   if (!(date instanceof Date) || isNaN(date)) return "Invalid Date";
   const pad = (num) => num.toString().padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 };
 
-export const subtractTime = (baseTime, hours = 0, minutes = 0, seconds = 0) => {
+const subtractTime = (baseTime, hours = 0, minutes = 0, seconds = 0) => {
   const time = new Date(baseTime);
   if (isNaN(time)) return "Invalid base time";
   time.setHours(time.getHours() - hours);
@@ -21,7 +21,7 @@ export const subtractTime = (baseTime, hours = 0, minutes = 0, seconds = 0) => {
   return time;
 };
 
-export const addDurationToNow = (delay) => {
+const addDurationToNow = (delay) => {
   const totalMinutes = typeof delay === 'number'
     ? delay
     : parseTimeToMinutes(delay);
@@ -48,9 +48,11 @@ export const handleSetDeliveryScheduled = async ({
 
   const scheduledDate = addDurationToNow(delay);
   if (!scheduledDate) {
-    Alert.alert(
+    appAlert(
       dictionary?.["general.alerts"] || "Alert",
-      dictionary?.["orders.scheduleInvalid"] || "Please select a valid time (default 30 minutes)."
+      dictionary?.["orders.scheduleInvalid"] || "Please select a valid time (default 30 minutes).",
+      undefined,
+      { kind: "error" }
     );
     return false;
   }
@@ -66,7 +68,7 @@ export const handleSetDeliveryScheduled = async ({
 
     const data = resp?.data?.data ?? resp?.data;
     if (data?.status === 0) {
-      Alert.alert(
+      appAlert(
         dictionary?.["general.alerts"] || "Alert",
         `${dictionary?.["orders.scheduleSuccess"] || "Scheduled for"}: ${data.delivery_scheduled || deliveryScheduled}`,
         [
@@ -77,21 +79,28 @@ export const handleSetDeliveryScheduled = async ({
               onSuccess?.(data.delivery_scheduled || deliveryScheduled);
             },
           },
-        ]
+        ],
+        { kind: "success" }
       );
       return true;
     }
 
-    Alert.alert(
+    appAlert(
       dictionary?.["general.alerts"] || "Alert",
-      data?.message || dictionary?.["orders.scheduleError"] || "Failed to set scheduled time"
+      // The server's text is not in the app's language: show ours (and log it).
+      dictionary?.["orders.scheduleError"] || "Failed to set scheduled time",
+      undefined,
+      { kind: "error" }
     );
+    if (data?.message) console.log("[schedule] server message:", data.message);
     return false;
   } catch (error) {
     console.error("Error setting delivery_scheduled:", error);
-    Alert.alert(
+    appAlert(
       dictionary?.["general.alerts"] || "Alert",
-      dictionary?.["orders.scheduleError"] || "Failed to set scheduled time"
+      dictionary?.["orders.scheduleError"] || "Failed to set scheduled time",
+      undefined,
+      { kind: "error" }
     );
     return false;
   } finally {
@@ -112,72 +121,75 @@ export const handleDelaySet = ({
   setLoading
 }) => {
   setLoadingOptions(false);
-  if (!deliveryScheduled) {
-    alert("Delivery scheduled time is not set. Please provide a valid time.");
+  const alertTitle = dictionary?.["general.alerts"] || "Alert";
+  const fail = (key, fallback) => {
+    appAlert(alertTitle, dictionary?.[key] || fallback, undefined, { kind: "error" });
     return false;
+  };
+
+  if (!deliveryScheduled) {
+    return fail("orders.noScheduledTime", "This order has no scheduled time");
   }
 
   const deliveryScheduledTime = new Date(deliveryScheduled.replace(' ', 'T'));
   if (isNaN(deliveryScheduledTime)) {
-    alert("Invalid delivery scheduled time format.");
-    return false;
+    return fail("orders.noScheduledTime", "This order has no scheduled time");
   }
 
+  // The popup no longer offers less than the restaurant's minimum; this stays
+  // as a safety net for any other caller.
   const delayMinutes = parseTimeToMinutes(delay);
-  const defaultDelayMinutes = parseTimeToMinutes(scheduled.delay_time || '0:30:00');
-  const effectiveDelay = delayMinutes < defaultDelayMinutes ? (scheduled.delay_time || delay) : delay;
-  console.log("Effective Delay:", effectiveDelay);
+  const defaultDelayMinutes = parseTimeToMinutes(scheduled?.delay_time || '0:30:00');
+  const effectiveDelay = delayMinutes < defaultDelayMinutes ? (scheduled?.delay_time || delay) : delay;
 
   const [delayHours, delayMinutesUsed, delaySeconds] = effectiveDelay.split(':').map(Number);
   const adjustedTime = subtractTime(deliveryScheduledTime, delayHours, delayMinutesUsed, delaySeconds);
 
   if (isNaN(adjustedTime)) {
     console.error("Invalid adjusted time:", adjustedTime);
-    return false;
+    return fail("orders.timeAlreadyPassed", "That time has already passed");
   }
 
-  const adjustedTimeStamp = adjustedTime.getTime();
-  const deliveryScheduledStamp = deliveryScheduledTime.getTime();
-  const currentTimeStamp = new Date().getTime();
-
-  if (adjustedTimeStamp < currentTimeStamp) {
-    alert("The adjusted delivery time is in the past. Please select a valid time.");
-    return false;
+  if (adjustedTime.getTime() <= Date.now()) {
+    return fail("orders.timeAlreadyPassed", "That time has already passed");
   }
 
-  if (adjustedTimeStamp >= deliveryScheduledStamp) {
-    alert("The adjusted delivery time is later than the scheduled time. The order cannot be delayed.");
-    return false;
+  if (adjustedTime.getTime() >= deliveryScheduledTime.getTime()) {
+    return fail("orders.postponeTooLate", "The order can’t be postponed past its scheduled time.");
   }
 
-  try {
-    setPostponeOrder(true);
-    axiosInstance
-      .post(options.url_delayOrders, {
-        Orderid: itemId,
-        orderDelayTime: formatDateToLocal(adjustedTime)
-      })
-      .then((resp) => {
-        return resp.data.data
-      })
-      .then((data) => {
-        setPostponeOrder(false);
-        if (data.status === 0) {
-          Alert.alert(
-            dictionary["general.alerts"],
-            `Order delay till: ${formatDateToLocal(adjustedTime)}`,
-            [
-              {
-                text: dictionary["okay"],
-                onPress: () => setPickerVisible(false),
-              },
-            ]
-          );
-        }
-        setLoading(false);
-      });
-  } catch (error) {
-    console.error("Error delaying order:", error);
-    Alert.alert("Error", "There was a problem delaying the order. Please try again.");
-  }
+  const until = formatDateToLocal(adjustedTime);
+  setPostponeOrder(true);
+
+  return axiosInstance
+    .post(options.url_delayOrders, {
+      Orderid: itemId,
+      orderDelayTime: until
+    })
+    .then((resp) => {
+      const data = resp?.data?.data ?? resp?.data;
+      if (data?.status === 0) {
+        appAlert(
+          alertTitle,
+          (dictionary?.["orders.postponedUntilFull"] || "Postponed until {time}").replace("{time}", until),
+          [
+            {
+              text: dictionary?.["okay"] || "OK",
+              onPress: () => setPickerVisible(false),
+            },
+          ],
+          { kind: "success" }
+        );
+        return true;
+      }
+      return fail("orders.postponeError", "Couldn’t postpone the order. Please try again.");
+    })
+    .catch((error) => {
+      console.error("Error delaying order:", error);
+      return fail("orders.postponeError", "Couldn’t postpone the order. Please try again.");
+    })
+    .finally(() => {
+      setPostponeOrder(false);
+      setLoading(false);
+    });
 };

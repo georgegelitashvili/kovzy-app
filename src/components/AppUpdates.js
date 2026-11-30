@@ -1,7 +1,8 @@
-import { useEffect } from "react";
-import { Alert, Platform, Linking } from "react-native";
-import Constants from "expo-constants";
+import { useContext, useEffect, useRef } from "react";
+import { LanguageContext } from "./Language";
+import { Platform, Linking } from "react-native";
 import * as Updates from "expo-updates";
+import { appAlert } from "../utils/appAlert";
 
 /**
  * Custom hook to handle in-app updates for Android
@@ -12,6 +13,11 @@ const useInAppUpdates = ({
     onError,
     playStoreUrl = "https://play.google.com/store/apps/details?id=com.kovzy.app"
 } = {}) => {
+    // Read at prompt time; a language change doesn't re-run the update check.
+    const { dictionary: currentDictionary } = useContext(LanguageContext);
+    const dictionaryRef = useRef(currentDictionary);
+    dictionaryRef.current = currentDictionary;
+
     useEffect(() => {
         if (__DEV__ || !Updates.isEnabled) {
             showLogs && console.log("⏭ Skipping update check (dev mode or updates disabled)");
@@ -47,12 +53,13 @@ const useInAppUpdates = ({
                     return;
                 }
 
-                Alert.alert(
-                    "Update Available",
-                    "A new version of the app is available. Would you like to update now?",
+                const dictionary = dictionaryRef.current;
+                appAlert(
+                    dictionary?.["update.title"] || "Update available",
+                    dictionary?.["update.body"] || "A new version of the app is available. Would you like to update now?",
                     [
                         {
-                            text: "Update",
+                            text: dictionary?.["update.now"] || "Update",
                             isPreferred: true,
                             onPress: () => {
                                 try {
@@ -66,7 +73,7 @@ const useInAppUpdates = ({
                                 }
                             }
                         },
-                        { text: "Cancel", style: "cancel" }
+                        { text: dictionary?.["update.later"] || "Later", style: "cancel" }
                     ]
                 );
 

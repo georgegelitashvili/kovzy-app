@@ -1,17 +1,34 @@
 import React, { useState, useEffect, useContext, useCallback, useMemo, memo, useRef } from "react";
-import { StyleSheet, View, TouchableOpacity, Dimensions, RefreshControl, useWindowDimensions, Alert, ActivityIndicator } from "react-native";
+import {
+  StyleSheet,
+  View,
+  ScrollView,
+  Pressable,
+  TextInput,
+  RefreshControl,
+  useWindowDimensions,
+  ActivityIndicator,
+} from "react-native";
 import NetInfo from "@react-native-community/netinfo";
-import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { Text, Button, Card, Checkbox, Chip } from "react-native-paper";
+import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
+import { Text, Button, Switch, Snackbar } from "react-native-paper";
 import { FlatGrid } from "react-native-super-grid";
-import SelectOption from "./components/generate/SelectOption";
 import { AuthContext } from "./context/AuthProvider";
 import Loader from "./components/generate/loader";
-import TextField from './components/generate/TextField';
 import { LanguageContext } from "./components/Language";
 import axiosInstance from "./apiConfig/apiRequests";
 import useErrorDisplay from "./hooks/useErrorDisplay";
 import ProductsBulkActivityModal from "./components/modal/ProductsBulkActivityModal";
+import {
+  productColors as C,
+  statusStyle,
+  translate,
+  formatPrice,
+  ProductThumb,
+  ChannelChip,
+} from "./components/products/productsUi";
+import useListBottomPadding from "./utils/useListBottomPadding";
+import { appAlert } from "./utils/appAlert";
 
 const normalizeProductsPayload = (response) => {
   const payload = response?.data?.data ?? response?.data ?? {};
@@ -46,69 +63,148 @@ const normalizeProductsPayload = (response) => {
 const isAllChannelsExcluded = (disabledBy) =>
   disabledBy === "" || disabledBy === null || disabledBy === "0" || disabledBy === 0;
 
-const MemoizedProductCard = memo(({ item, isExcluded, isExcludedQr, isExcludedOnline, checkedItems, onCheckboxPress, onButtonPress, onNavigate, dictionary }) => {
-  const buttonText = isExcluded ? dictionary["prod.enableProduct"] : dictionary["prod.disableProduct"];
-  const buttonTextQr = isExcludedQr ? dictionary["prod.enableProductQr"] : dictionary["prod.disableProductQr"];
-  const buttonTextOnline = isExcludedOnline ? dictionary["prod.enableProductOnline"] : dictionary["prod.disableProductOnline"];
+// `value` is the API's disabled_by: "qr-menu" or "online". "" (all channels)
+// is the card's main switch.
+const CHANNELS = [
+  { value: "qr-menu", labelKey: "prod.chipQr", fallback: "QR menu" },
+  { value: "online", labelKey: "prod.chipOnline", fallback: "Online" },
+];
+
+const STATUS_FILTERS = [
+  { id: "all", labelKey: "prod.all", fallback: "All" },
+  { id: "available", labelKey: "prod.statusAvailable", fallback: "Available" },
+  { id: "hidden", labelKey: "prod.hidden", fallback: "Hidden" },
+  { id: "off", labelKey: "prod.off", fallback: "Off" },
+];
+
+const matchesChannel = (entry, productId, value) =>
+  entry.productid === productId &&
+  (value === "" ? isAllChannelsExcluded(entry.disabled_by) : entry.disabled_by === value);
+
+const isExcludedFor = (excluded, productId, value) =>
+  excluded.some((entry) => matchesChannel(entry, productId, value));
+
+// Returns `excluded` with the product excluded (or not) for one channel.
+const withExclusion = (excluded, productId, value, exclude) => {
+  const rest = excluded.filter((entry) => !matchesChannel(entry, productId, value));
+  return exclude ? [...rest, { productid: productId, disabled_by: value === "" ? null : value }] : rest;
+};
+
+const productStatus = (excluded, productId) => {
+  const all = isExcludedFor(excluded, productId, "");
+  const qr = isExcludedFor(excluded, productId, "qr-menu");
+  const online = isExcludedFor(excluded, productId, "online");
+  if (all || (qr && online)) return "disabled";
+  if (qr) return "hiddenQr";
+  if (online) return "hiddenOnline";
+  return "available";
+};
+
+// Status tab a product belongs to.
+const statusGroup = (status) =>
+  status === "disabled" ? "off" : status === "available" ? "available" : "hidden";
+
+// Only regular products (type 0) have ingredients; the API answers 404 for the rest.
+// Older backends don't send `type`: keep the link for them.
+const hasIngredients = (item) => item.type === undefined || item.type === null || Number(item.type) === 0;
+
+const ProductCard = memo(({
+  item,
+  status,
+  availability,
+  pendingValue,
+  selected,
+  selectionMode,
+  locked,
+  onToggleChannel,
+  onToggleSelect,
+  onNavigate,
+  t,
+}) => {
+  const pill = statusStyle(status === "available" ? "available" : status === "disabled" ? "disabled" : "partial");
+  const pillText = status === "hiddenQr"
+    ? t("prod.hiddenOnQr", "Hidden on QR menu")
+    : status === "hiddenOnline"
+      ? t("prod.hiddenOnline", "Hidden online")
+      : status === "disabled"
+        ? t("prod.off", "Off")
+        : t("prod.statusAvailable", "Available");
+  const price = formatPrice(item.price);
+  const off = status === "disabled";
+  const productOn = availability[""];
 
   return (
-    <Card key={item.id} style={styles.card}>
-      <Card.Content style={styles.cardContent}>
-        <Text variant="titleMedium" style={styles.productName} numberOfLines={2}>
-          {item.name}
-        </Text>
-        <Checkbox
-          status={checkedItems.includes(item.id) ? 'checked' : 'unchecked'}
-          color="#3490dc"
-          onPress={() => onCheckboxPress(item.id)}
-        />
-      </Card.Content>
+    <Pressable
+      style={[styles.card, selected && styles.cardSelected]}
+      onPress={selectionMode ? () => onToggleSelect(item.id) : undefined}
+      onLongPress={locked ? undefined : () => onToggleSelect(item.id)}
+      accessibilityRole={selectionMode ? "checkbox" : undefined}
+      accessibilityState={selectionMode ? { checked: selected } : undefined}
+      accessibilityHint={selectionMode || locked ? undefined : t("prod.longPressHint", "Long press to select several")}
+    >
+      <View style={styles.cardRow}>
+        {selectionMode && (
+          <View style={[styles.checkCircle, selected && styles.checkCircleOn]}>
+            {selected && <MaterialCommunityIcons name="check" size={16} color="#fff" />}
+          </View>
+        )}
+        <ProductThumb id={item.id} size={selectionMode ? 48 : 56} muted={off} />
+        <View style={styles.cardInfo}>
+          <Text style={[styles.productName, off && styles.textOff]} numberOfLines={2}>
+            {item.name}
+          </Text>
+          <View style={styles.metaRow}>
+            {price !== null && <Text style={[styles.price, off && styles.textOff]}>{price}</Text>}
+            <View style={[styles.pill, { backgroundColor: pill.bg }]}>
+              <Text style={[styles.pillText, { color: pill.fg }]} numberOfLines={1}>{pillText}</Text>
+            </View>
+            {pendingValue === "" && <Text style={styles.savingText}>{t("prod.saving", "Saving…")}</Text>}
+          </View>
+        </View>
+        {!selectionMode && (
+          <Switch
+            value={productOn}
+            color={C.green}
+            disabled={locked || pendingValue !== null}
+            onValueChange={() => onToggleChannel(item, "")}
+            accessibilityLabel={`${t("prod.statusAvailable", "Available")}, ${item.name}`}
+          />
+        )}
+      </View>
 
-      <Card.Actions style={styles.cardActions}>
-        <TouchableOpacity
-          style={[styles.button, { backgroundColor: "#3490dc" }]}
-          onPress={() => onNavigate(item.id)}
-        >
-          <Text style={styles.buttonText}>
-            {dictionary["prod.ingredients"]}
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[
-            styles.button,
-            { backgroundColor: isExcluded ? "#2fa360" : "#f14c4c" }
-          ]}
-          onPress={() => onButtonPress(item, "")}
-        >
-          <Text style={styles.buttonText}>
-            {buttonText}
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[
-            styles.button,
-            { backgroundColor: isExcludedQr ? "#2fa360" : "#f14c4c" }
-          ]}
-          onPress={() => onButtonPress(item, "qr-menu")}
-        >
-          <Text style={styles.buttonText}>
-            {buttonTextQr}
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[
-            styles.button,
-            { backgroundColor: isExcludedOnline ? "#2fa360" : "#f14c4c" }
-          ]}
-          onPress={() => onButtonPress(item, "online")}
-        >
-          <Text style={styles.buttonText}>
-            {buttonTextOnline}
-          </Text>
-        </TouchableOpacity>
-      </Card.Actions>
-    </Card>
+      {!selectionMode && (
+        <View style={styles.cardFooter}>
+          <View style={styles.channelRow}>
+          {CHANNELS.map((channel) => {
+            const label = t(channel.labelKey, channel.fallback);
+            return (
+              <ChannelChip
+                key={channel.value}
+                label={label}
+                on={availability[channel.value]}
+                disabled={locked || !productOn || (pendingValue !== null && pendingValue !== channel.value)}
+                pending={pendingValue === channel.value}
+                onPress={() => onToggleChannel(item, channel.value)}
+                accessibilityLabel={`${label}, ${item.name}`}
+              />
+            );
+          })}
+          </View>
+          {hasIngredients(item) && (
+            <Pressable
+              style={({ pressed }) => [styles.ingredientsButton, pressed && styles.pressed]}
+              onPress={() => onNavigate(item)}
+              accessibilityRole="link"
+              accessibilityLabel={`${t("prod.ingredients", "Ingredients")}, ${item.name}`}
+            >
+              <MaterialCommunityIcons name="format-list-bulleted" size={18} color={C.linkBlue} />
+              <Text style={styles.linkText} numberOfLines={1}>{t("prod.ingredients", "Ingredients")}</Text>
+              <MaterialCommunityIcons name="chevron-right" size={20} color={C.linkBlue} />
+            </Pressable>
+          )}
+        </View>
+      )}
+    </Pressable>
   );
 });
 
@@ -116,41 +212,48 @@ export default function Products({ navigation }) {
   const { width } = useWindowDimensions();
   const { domain, branchid, user, branchEnabled } = useContext(AuthContext);
   const { dictionary, userLanguage } = useContext(LanguageContext);
+  const listBottom = useListBottomPadding();
   const { errorDisplay, setApiError, clearError } = useErrorDisplay({ showInline: true });
+  const t = useCallback((key, fallback, vars) => translate(dictionary, key, fallback, vars), [dictionary]);
 
   const [products, setProducts] = useState([]);
   const [category, setCategory] = useState([]);
   const [excluded, setExcluded] = useState([]);
   const [selectedCategories, setSelectedCategories] = useState([]);
-  const [categoryPickerKey, setCategoryPickerKey] = useState(0);
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [allLoaded, setAllLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [isConnected, setIsConnected] = useState(true);
-  const [showSearch, setShowSearch] = useState(false);
-  const [showFilter, setShowFilter] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
   const [checkedItems, setCheckedItems] = useState([]);
   const [searchText, setSearchText] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [bulkModalVisible, setBulkModalVisible] = useState(false);
   const [bulkLoading, setBulkLoading] = useState(false);
+  const [pendingKey, setPendingKey] = useState(null);
+  const [snack, setSnack] = useState(null);
   const fetchRequestIdRef = useRef(0);
-  const showSearchRef = useRef(false);
-  showSearchRef.current = showSearch;
   const searchQueryRef = useRef("");
   searchQueryRef.current = searchQuery;
   const productsRef = useRef([]);
   productsRef.current = products;
+  const excludedRef = useRef([]);
+  excludedRef.current = excluded;
+  const pendingRef = useRef(null);
   const pageRef = useRef(1);
   const hasMoreRef = useRef(true);
   const inFlightRef = useRef(false);
   const listReadyRef = useRef(false);
+  const hasLoadedRef = useRef(false);
   const branchEnabledRef = useRef(branchEnabled);
   branchEnabledRef.current = branchEnabled;
 
-  const handleSearchChange = useCallback((text) => {
-    setSearchText(text);
-  }, []);
+  const locked = !branchEnabled;
+  const columns = width >= 960 ? 3 : width >= 600 ? 2 : 1;
+  const gridSpacing = 12;
+  const itemDimension = Math.floor((width - gridSpacing * (columns + 1)) / columns);
 
   // Commit the typed text after a short pause. A closed branch must not
   // start a product search request.
@@ -165,9 +268,6 @@ export default function Products({ navigation }) {
 
     return () => clearTimeout(handle);
   }, [searchText]);
-
-  // Calculate button width based on screen size
-  const buttonWidth = Math.max(80, (width - 30) / 3); // Minimum 80px, but distribute space evenly
 
   const fetchData = useCallback(async (pageOverride = 1, { append = false } = {}) => {
     if (append && (inFlightRef.current || !hasMoreRef.current || !listReadyRef.current)) {
@@ -222,30 +322,25 @@ export default function Products({ navigation }) {
       setCategory(nextCategory);
       setExcluded(newExcluded);
 
-      const updatedProducts = productList.map((product) => ({
-        ...product,
-        isExcluded: newExcluded.some((item) => item.productid === product.id && isAllChannelsExcluded(item.disabled_by)),
-        isExcludedQr: newExcluded.some((item) => item.productid === product.id && item.disabled_by === "qr-menu"),
-        isExcludedOnline: newExcluded.some((item) => item.productid === product.id && item.disabled_by === "online"),
-      }));
-
       const existing = append ? productsRef.current : [];
       const seen = new Set(existing.map((item) => item.id));
-      const fresh = updatedProducts.filter((item) => !seen.has(item.id));
-      const nextProducts = append ? [...existing, ...fresh] : updatedProducts;
-      const pageSize = Number(perPage) || updatedProducts.length || 1;
+      const fresh = productList.filter((item) => !seen.has(item.id));
+      const nextProducts = append ? [...existing, ...fresh] : productList;
+      const pageSize = Number(perPage) || productList.length || 1;
       const totalCount = Number(total) || 0;
       // A full page only means more data when the loaded count is still under
       // the API total. Once that total is reached, stop.
       const more = fresh.length > 0
         && nextProducts.length < totalCount
-        && updatedProducts.length >= pageSize;
+        && productList.length >= pageSize;
 
       productsRef.current = nextProducts;
       pageRef.current = requestPage;
       hasMoreRef.current = more;
       listReadyRef.current = true;
+      hasLoadedRef.current = true;
       setProducts(nextProducts);
+      setAllLoaded(!more);
 
       if (__DEV__) {
         console.log(`[Products] Page ${requestPage}: ${nextProducts.length}/${totalCount} product(s) for branch ${branchid}`);
@@ -259,6 +354,7 @@ export default function Products({ navigation }) {
         productsRef.current = [];
         setProducts([]);
         setExcluded([]);
+        setAllLoaded(false);
         hasMoreRef.current = false;
         listReadyRef.current = false;
       }
@@ -300,11 +396,13 @@ export default function Products({ navigation }) {
       return;
     }
 
-    // Replacing the screen with the loader unmounts the search field and
-    // dismisses the keyboard. Keep the field mounted while a search is open.
-    if (!showSearchRef.current) {
+    // Only the first load replaces the screen with the loader. Later reloads
+    // (search, filters, language) keep the search field mounted so typing is
+    // not interrupted, and show the pull-to-refresh spinner instead.
+    if (hasLoadedRef.current) {
+      setRefreshing(true);
+    } else {
       setLoading(true);
-      setCategory([]);
     }
     fetchData(1);
   }, [isConnected, userLanguage, selectedCategories, branchid, searchQuery, fetchData, user, domain]);
@@ -319,128 +417,113 @@ export default function Products({ navigation }) {
     return unsubscribe;
   }, [navigation, fetchData, user, domain, branchid]);
 
-  const wasFilterOpenRef = useRef(false);
-  const selectedCategoriesRef = useRef(selectedCategories);
-  selectedCategoriesRef.current = selectedCategories;
-
+  // Status tabs filter on the device, so a tab other than "All" needs every
+  // page. Load the next one each time the previous one arrives.
   useEffect(() => {
-    // Capture previous open state before updating the ref so open→close
-    // transitions remain deterministic across rapid toggles.
-    const wasOpen = wasFilterOpenRef.current;
-    wasFilterOpenRef.current = showFilter;
+    if (statusFilter === "all" || loading || refreshing) return;
+    if (!hasMoreRef.current || inFlightRef.current || !listReadyRef.current) return;
+    loadMoreProducts();
+  }, [statusFilter, products, loading, refreshing, loadMoreProducts]);
 
-    // Only reset when the panel closes (not on initial mount while already closed)
-    if (!wasOpen || showFilter) {
-      return;
-    }
-
-    if (selectedCategoriesRef.current.length > 0) {
-      setSelectedCategories([]);
-      setCategoryPickerKey((key) => key + 1);
-    }
-  }, [showFilter]);
-
-  useEffect(() => {
-    if (!showSearch) {
-      setSearchText("");
-      setSearchQuery("");
-    }
-  }, [showSearch]);
+  const exitSelectMode = useCallback(() => {
+    setSelectMode(false);
+    setCheckedItems([]);
+  }, []);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     await fetchData(1);
-    setCheckedItems([]);
-  }, [fetchData]);
+    exitSelectMode();
+  }, [fetchData, exitSelectMode]);
 
-  // Drop a search from the previous branch so it cannot apply to the new one.
+  // Drop a search and selection from the previous branch so they cannot apply to the new one.
   useEffect(() => {
     setSearchText("");
     setSearchQuery("");
+    setSelectMode(false);
+    setCheckedItems([]);
   }, [branchid]);
 
-  const handleAddCategoryFilter = useCallback((categoryId) => {
-    if (categoryId == null || !branchEnabled) return;
-    if (selectedCategories.includes(categoryId)) return;
-
-    setSelectedCategories((prev) => [...prev, categoryId]);
-    setCategoryPickerKey((key) => key + 1);
-  }, [branchEnabled, selectedCategories]);
-
-  const handleRemoveCategoryFilter = useCallback((categoryId) => {
+  const toggleCategory = useCallback((categoryId) => {
     if (!branchEnabled) return;
-    setSelectedCategories((prev) => prev.filter((id) => id !== categoryId));
+    setSelectedCategories((prev) => (
+      prev.includes(categoryId) ? prev.filter((id) => id !== categoryId) : [...prev, categoryId]
+    ));
   }, [branchEnabled]);
 
-  const handleClearCategoryFilters = useCallback(() => {
+  const clearCategories = useCallback(() => {
     if (!branchEnabled) return;
     setSelectedCategories([]);
-    setCategoryPickerKey((key) => key + 1);
   }, [branchEnabled]);
 
-  const handleButtonPress = useCallback(async (item, disabled_by) => {
-    if (!domain || !branchid || !branchEnabled) return;
+  const handleClearAllFilters = useCallback(() => {
+    setSearchText("");
+    setSearchQuery("");
+    setSelectedCategories([]);
+    setStatusFilter("all");
+  }, []);
 
-    
+  const channelLabel = useCallback((value) => {
+    const channel = CHANNELS.find((c) => c.value === value);
+    return channel ? t(channel.labelKey, channel.fallback) : "";
+  }, [t]);
+
+  // productActivity flips the exclusion and answers { [id]: availableNow }.
+  // The switch moves right away; the server's answer is then applied, and a
+  // failure puts the switch back.
+  const toggleChannelRef = useRef(null);
+  const toggleChannel = useCallback(async (item, value, { isUndo = false } = {}) => {
+    if (!domain || !branchid || !branchEnabled || pendingRef.current) return;
+
+    const key = `${item.id}:${value}`;
+    const wasExcluded = isExcludedFor(excludedRef.current, item.id, value);
+    pendingRef.current = key;
+    setPendingKey(key);
+    setExcluded((prev) => withExclusion(prev, item.id, value, !wasExcluded));
 
     try {
       const response = await axiosInstance.post(
         `https://${domain}/api/v1/admin/productActivity`,
-        { pid: item.id, branchid: branchid, disabled_by: disabled_by }
+        { pid: item.id, branchid: branchid, disabled_by: value }
       );
-
-  
-
-
-      const responseData = response.data.data || response.data;
-      const isNowDisabled = responseData && responseData[item.id] === false;
-
-      
-      if (isNowDisabled) {
-        
-        setExcluded(prev => {
-         
-          const filtered = prev.filter(ex => {
-            if (disabled_by === "") {
-
-              return !(ex.productid === item.id && isAllChannelsExcluded(ex.disabled_by));
-            } else {
-
-              return !(ex.productid === item.id && ex.disabled_by === disabled_by);
-            }
-          });
-
-          const disabledByValue = disabled_by === "" ? null : disabled_by;
-          return [...filtered, { productid: item.id, disabled_by: disabledByValue }];
-        });
-      } else {
-       
-        setExcluded(prev => {
-          if (disabled_by === "") {
-
-            return prev.filter(ex => !(ex.productid === item.id && isAllChannelsExcluded(ex.disabled_by)));
-          } else {
-
-            return prev.filter(ex => !(ex.productid === item.id && ex.disabled_by === disabled_by));
-          }
-        });
+      const responseData = response?.data?.data ?? response?.data;
+      const availableNow = responseData?.[item.id];
+      if (typeof availableNow === "boolean") {
+        setExcluded((prev) => withExclusion(prev, item.id, value, !availableNow));
       }
+      const isOn = typeof availableNow === "boolean" ? availableNow : wasExcluded;
+      const text = value === ""
+        ? (isOn
+          ? t("prod.turnedOnName", "{name} turned on", { name: item.name })
+          : t("prod.turnedOffName", "{name} turned off", { name: item.name }))
+        : (isOn
+          ? t("prod.shownOn", "{name} shown on {channel}", { name: item.name, channel: channelLabel(value) })
+          : t("prod.hiddenOn", "{name} hidden on {channel}", { name: item.name, channel: channelLabel(value) }));
+      setSnack({
+        text,
+        undo: isUndo ? null : () => toggleChannelRef.current?.(item, value, { isUndo: true }),
+      });
     } catch (error) {
       console.error('Error updating product activity:', error);
+      setExcluded((prev) => withExclusion(prev, item.id, value, wasExcluded));
+      setSnack({ text: t("prod.saveFailed", "Couldn’t save. Check the connection and try again."), error: true });
+    } finally {
+      pendingRef.current = null;
+      setPendingKey(null);
     }
-  }, [domain, branchid, branchEnabled]);
+  }, [domain, branchid, branchEnabled, t, channelLabel]);
+  toggleChannelRef.current = toggleChannel;
 
   const isProductExcludedForChannel = useCallback((productId, disabledBy) => {
-    return excluded.some((item) => {
-      if (item.productid !== productId) return false;
-      if (disabledBy === "") return isAllChannelsExcluded(item.disabled_by);
-      return item.disabled_by === disabledBy;
-    });
+    return isExcludedFor(excluded, productId, disabledBy);
   }, [excluded]);
 
-  const handleCheckboxPress = useCallback((id) => {
+  // Long press on a card enters selection mode with that card selected; in
+  // selection mode a tap selects or unselects.
+  const handleToggleSelect = useCallback((id) => {
     if (!branchEnabled) return;
 
+    setSelectMode(true);
     setCheckedItems((prevState) => {
       if (prevState.includes(id)) {
         return prevState.filter((item) => item !== id);
@@ -453,9 +536,9 @@ export default function Products({ navigation }) {
     if (!branchEnabled) return;
 
     if (checkedItems.length === 0) {
-      Alert.alert(
+      appAlert(
         dictionary["general.alerts"] || "Alert",
-        dictionary["prod.noProductsSelected"] || "Select products first"
+        dictionary["prod.noProductsSelected"] || "Select products first", undefined, { kind: "error" }
       );
       return;
     }
@@ -466,6 +549,7 @@ export default function Products({ navigation }) {
   const applyBulkActivity = useCallback(async (channels, action = "toggle") => {
     if (!domain || !branchid || !branchEnabled || channels.length === 0) return;
 
+    const count = checkedItems.length;
     setBulkLoading(true);
     try {
       for (const disabledBy of channels) {
@@ -494,15 +578,17 @@ export default function Products({ navigation }) {
       }
 
       setBulkModalVisible(false);
-      setCheckedItems([]);
       await onRefresh();
+      setSnack({ text: t("prod.updatedCount", "Updated {count} products", { count }) });
     } catch (error) {
       console.error("Error updating bulk product activity:", error);
-      // Keep selection on partial failure; refresh so UI matches what succeeded
+      // Refresh so the UI matches what succeeded. onRefresh leaves selection
+      // mode, so close the sheet first.
+      setBulkModalVisible(false);
       await onRefresh();
-      Alert.alert(
+      appAlert(
         dictionary["general.alerts"] || "Alert",
-        dictionary["errors.generic"] || "Something went wrong. Please try again."
+        dictionary["errors.generic"] || "Something went wrong. Please try again.", undefined, { kind: "error" }
       );
     } finally {
       setBulkLoading(false);
@@ -515,178 +601,294 @@ export default function Products({ navigation }) {
     isProductExcludedForChannel,
     onRefresh,
     dictionary,
+    t,
   ]);
 
-  const handleNavigate = useCallback((id) => {
-    navigation.navigate('ProductsDetail', { id });
+  const handleNavigate = useCallback((item) => {
+    navigation.navigate('ProductsDetail', { id: item.id, name: item.name, price: item.price });
   }, [navigation]);
 
+  const statuses = useMemo(() => {
+    const map = new Map();
+    products.forEach((item) => map.set(item.id, productStatus(excluded, item.id)));
+    return map;
+  }, [products, excluded]);
+
+  const counts = useMemo(() => {
+    const result = { all: products.length, available: 0, hidden: 0, off: 0 };
+    statuses.forEach((status) => { result[statusGroup(status)] += 1; });
+    return result;
+  }, [products.length, statuses]);
+
+  const visibleProducts = useMemo(() => (
+    statusFilter === "all"
+      ? products
+      : products.filter((item) => statusGroup(statuses.get(item.id)) === statusFilter)
+  ), [products, statuses, statusFilter]);
+
+  const handleSelectAll = useCallback(() => {
+    if (!branchEnabled) return;
+    setCheckedItems(visibleProducts.map((item) => item.id));
+  }, [branchEnabled, visibleProducts]);
+
+  const selectedNames = useMemo(() => (
+    checkedItems
+      .map((id) => products.find((item) => item.id === id)?.name)
+      .filter(Boolean)
+  ), [checkedItems, products]);
+
   const renderItem = useCallback(({ item }) => {
-    const isExcluded = excluded.some((excludedItem) => excludedItem.productid === item.id && isAllChannelsExcluded(excludedItem.disabled_by));
-    const isExcludedQr = excluded.some((excludedItem) => excludedItem.productid === item.id && excludedItem.disabled_by === "qr-menu");
-    const isExcludedOnline = excluded.some((excludedItem) => excludedItem.productid === item.id && excludedItem.disabled_by === "online");
+    const pendingValue = pendingKey && pendingKey.startsWith(`${item.id}:`)
+      ? pendingKey.slice(String(item.id).length + 1)
+      : null;
     return (
-      <MemoizedProductCard
+      <ProductCard
         item={item}
-        isExcluded={isExcluded}
-        isExcludedQr={isExcludedQr}
-        isExcludedOnline={isExcludedOnline}
-        checkedItems={checkedItems}
-        onCheckboxPress={handleCheckboxPress}
-        onButtonPress={handleButtonPress}
+        status={statuses.get(item.id) ?? "available"}
+        availability={{
+          "": !isExcludedFor(excluded, item.id, ""),
+          "qr-menu": !isExcludedFor(excluded, item.id, "qr-menu"),
+          online: !isExcludedFor(excluded, item.id, "online"),
+        }}
+        pendingValue={pendingValue}
+        selected={checkedItems.includes(item.id)}
+        selectionMode={selectMode}
+        locked={locked}
+        onToggleChannel={toggleChannel}
+        onToggleSelect={handleToggleSelect}
         onNavigate={handleNavigate}
-        dictionary={dictionary}
+        t={t}
       />
     );
-  }, [excluded, checkedItems, handleCheckboxPress, handleButtonPress, handleNavigate, dictionary]);
+  }, [excluded, statuses, checkedItems, selectMode, pendingKey, locked, toggleChannel, handleToggleSelect, handleNavigate, t]);
 
-  const categoryItems = useMemo(() =>
-    category
-      .filter((item) => !selectedCategories.includes(item.id))
-      .map((item) => ({ label: item.name, value: item.id }))
-  , [category, selectedCategories]);
+  const hasActiveFilters = searchQuery !== "" || selectedCategories.length > 0;
+  const loadingRest = statusFilter !== "all" && !allLoaded;
 
-  const selectedCategoryChips = useMemo(() =>
-    selectedCategories
-      .map((id) => category.find((item) => item.id === id))
-      .filter(Boolean)
-  , [selectedCategories, category]);
-
-  if (loading && !showSearch) {
+  if (loading) {
     return <Loader />;
   }
+
+  const emptyComponent = refreshing || loadingRest ? null : products.length > 0 ? (
+    <View style={styles.emptyState}>
+      <MaterialCommunityIcons name="text-search" size={48} color={C.grey} />
+      <Text style={styles.emptyTitle}>{t("prod.noProductsHere", "No products here")}</Text>
+      <Button mode="outlined" textColor={C.linkBlue} style={styles.emptyButton} onPress={() => setStatusFilter("all")}>
+        {t("prod.showAll", "Show all")}
+      </Button>
+    </View>
+  ) : (
+    <View style={styles.emptyState}>
+      <MaterialCommunityIcons name="text-search" size={48} color={C.grey} />
+      <Text style={styles.emptyTitle}>
+        {hasActiveFilters
+          ? t("prod.noProductsMatch", "No products match")
+          : t("prod.noProducts", "No products yet")}
+      </Text>
+      {hasActiveFilters && (
+        <Button mode="outlined" textColor={C.linkBlue} style={styles.emptyButton} onPress={handleClearAllFilters}>
+          {t("prod.clearFilters", "Clear filters")}
+        </Button>
+      )}
+    </View>
+  );
 
   return (
     <View style={styles.screen}>
       {errorDisplay}
-      <View style={styles.buttonContainer}>
-        <View style={[styles.buttonWrapper, { width: buttonWidth }]}>
-          <Button
-            style={styles.filterButton}
-            icon={() => (
-              <MaterialCommunityIcons name={showFilter ? "close" : "filter"} size={20} color="white" />
-            )}
-            mode='contained'
-            compact
-            labelStyle={styles.buttonLabel}
-            onPress={() => setShowFilter(prev => !prev)}
+
+      {locked && (
+        <View style={styles.closedBanner} accessibilityRole="alert">
+          <MaterialCommunityIcons name="lock-outline" size={18} color={C.amberText} />
+          <Text style={styles.closedBannerText}>
+            {t("prod.branchClosed", "Branch is closed — changes are disabled")}
+          </Text>
+        </View>
+      )}
+
+      {selectMode ? (
+        <View style={styles.selectionHeader}>
+          <Pressable
+            style={styles.iconButton}
+            onPress={exitSelectMode}
+            accessibilityRole="button"
+            accessibilityLabel={t("prod.clearSelection", "Clear selection")}
           >
-            {dictionary["filters"]}
-            {selectedCategories.length > 0 ? ` (${selectedCategories.length})` : ""}
+            <MaterialCommunityIcons name="close" size={22} color={C.text} />
+          </Pressable>
+          <Text style={styles.selectionTitle} numberOfLines={1}>
+            {t("prod.selectedShort", "{count} selected", { count: checkedItems.length })}
+          </Text>
+          <Button compact mode="text" textColor={C.darkBlue} labelStyle={styles.textButtonLabel} onPress={handleSelectAll}>
+            {t("prod.selectAllChannels", "Select all")}
           </Button>
         </View>
-        
-        <View style={[styles.buttonWrapper, { width: buttonWidth }]}>
-          <Button
-            style={styles.searchButton}
-            icon={() => (
-              <MaterialCommunityIcons name={showSearch ? "close" : "magnify"} size={20} color="white" />
-            )}
-            mode='contained'
-            compact
-            labelStyle={styles.buttonLabel}
-            onPress={() => setShowSearch(prev => !prev)}
-          >
-            {dictionary["search"]}
-          </Button>
+      ) : (
+        <View style={styles.header}>
+          <View style={styles.searchRow}>
+            <View style={styles.searchField}>
+              <MaterialCommunityIcons name="magnify" size={20} color={C.textMuted} />
+              <TextInput
+                style={styles.searchInput}
+                placeholder={t("prod.searchProducts", "Search products")}
+                placeholderTextColor={C.textMuted}
+                value={searchText}
+                onChangeText={setSearchText}
+                autoCapitalize="none"
+                autoCorrect={false}
+                editable={!locked}
+                returnKeyType="search"
+                accessibilityLabel={t("prod.searchProducts", "Search products")}
+              />
+              {!!searchText && (
+                <Pressable
+                  style={styles.clearSearch}
+                  onPress={() => setSearchText("")}
+                  accessibilityRole="button"
+                  accessibilityLabel={t("prod.clearSearch", "Clear search")}
+                >
+                  <MaterialCommunityIcons name="close-circle" size={18} color={C.grey} />
+                </Pressable>
+              )}
+            </View>
+            <Pressable
+              style={({ pressed }) => [styles.iconButton, styles.selectButton, pressed && styles.pressed]}
+              onPress={() => setSelectMode(true)}
+              disabled={locked}
+              accessibilityRole="button"
+              accessibilityLabel={t("prod.selectProducts", "Select products")}
+            >
+              <MaterialCommunityIcons name="checkbox-multiple-marked-outline" size={22} color={locked ? C.grey : C.darkBlue} />
+            </Pressable>
+          </View>
+
+          {category.length > 0 && (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.categoryRow}
+              keyboardShouldPersistTaps="handled"
+            >
+              {[{ id: null, name: t("prod.all", "All") }, ...category].map((item) => {
+                const active = item.id === null
+                  ? selectedCategories.length === 0
+                  : selectedCategories.includes(item.id);
+                return (
+                  <Pressable
+                    key={item.id ?? "all"}
+                    onPress={() => (item.id === null ? clearCategories() : toggleCategory(item.id))}
+                    disabled={locked}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active, disabled: locked }}
+                    style={({ pressed }) => [
+                      styles.categoryChip,
+                      active && styles.categoryChipActive,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <Text style={[styles.categoryText, active && styles.categoryTextActive]} numberOfLines={1}>
+                      {item.name}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          )}
+
+          <View style={styles.segment} accessibilityRole="tablist">
+            {STATUS_FILTERS.map((filter) => {
+              const active = statusFilter === filter.id;
+              return (
+                <Pressable
+                  key={filter.id}
+                  onPress={() => setStatusFilter(filter.id)}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: active }}
+                  style={[styles.segmentItem, active && styles.segmentItemActive]}
+                >
+                  <Text style={[styles.segmentLabel, active && styles.segmentLabelActive]} numberOfLines={1}>
+                    {t(filter.labelKey, filter.fallback)}
+                  </Text>
+                  {allLoaded && (
+                    <Text style={[styles.segmentCount, active && styles.segmentCountActive]}>
+                      {counts[filter.id]}
+                    </Text>
+                  )}
+                </Pressable>
+              );
+            })}
+          </View>
         </View>
-        
-        <View style={[styles.buttonWrapper, { width: buttonWidth }]}>
-          <Button
-            style={styles.markButton}
-            icon={() => (
-              <MaterialCommunityIcons name={"dip-switch"} size={20} color="white" />
-            )}
-            mode='contained'
-            compact
-            labelStyle={styles.buttonLabel}
-            onPress={openBulkActivityModal}
-          >
-            On/Off
-          </Button>
-        </View>
-      </View>
+      )}
 
       <ProductsBulkActivityModal
         visible={bulkModalVisible}
         selectedCount={checkedItems.length}
+        selectedNames={selectedNames}
         loading={bulkLoading}
         onClose={() => !bulkLoading && setBulkModalVisible(false)}
         onApply={applyBulkActivity}
       />
 
-      <View style={{ paddingHorizontal: 10 }}>
-        {showSearch && (
-          <TextField
-            placeholder="Search..."
-            editable={true}
-            clearButtonMode='always'
-            autoCapitalize="none"
-            value={searchText}
-            onChangeText={handleSearchChange}
-          />
-        )}
-        {showFilter && (
-          <View style={styles.filterPanel}>
-            <SelectOption
-              key={categoryPickerKey}
-              value={null}
-              placeholder={dictionary["prod.chooseCategory"] || "Choose Category"}
-              onValueChange={handleAddCategoryFilter}
-              items={categoryItems}
-            />
-            {selectedCategoryChips.length > 0 && (
-              <View style={styles.chipRow}>
-                {selectedCategoryChips.map((item) => (
-                  <Chip
-                    key={item.id}
-                    style={styles.chip}
-                    textStyle={styles.chipText}
-                    onClose={() => handleRemoveCategoryFilter(item.id)}
-                    closeIconAccessibilityLabel={dictionary["filter.clear"] || "Clear"}
-                  >
-                    {item.name}
-                  </Chip>
-                ))}
-                <Button
-                  compact
-                  mode="text"
-                  onPress={handleClearCategoryFilters}
-                  labelStyle={styles.clearFiltersLabel}
-                >
-                  {dictionary["filter.clear"] || "Clear"}
-                </Button>
-              </View>
-            )}
-          </View>
-        )}
-      </View>
-
       <FlatGrid
-        itemDimension={width}
-        data={products}
-        maxItemsPerRow={4}
+        key={`grid-${columns}`}
+        itemDimension={itemDimension}
+        spacing={gridSpacing}
+        data={visibleProducts}
+        maxItemsPerRow={columns}
         renderItem={renderItem}
-        adjustGridToStyles={true}
         style={styles.productList}
-        contentContainerStyle={{ justifyContent: "flex-start" }}
+        contentContainerStyle={{ paddingBottom: (selectMode ? 80 : 0) + listBottom }}
         keyExtractor={(item) => item.id.toString()}
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
         }
-        extraData={[excluded, checkedItems, loadingMore]}
+        extraData={[excluded, checkedItems, selectMode, statusFilter, loadingMore, pendingKey, locked]}
         initialNumToRender={10}
         windowSize={5}
         updateCellsBatchingPeriod={50}
         removeClippedSubviews={true}
         onEndReached={loadMoreProducts}
         onEndReachedThreshold={0.4}
+        ListEmptyComponent={emptyComponent}
         ListFooterComponent={
-          loadingMore ? (
-            <ActivityIndicator style={styles.listFooter} color="#3490dc" />
+          loadingMore || loadingRest ? (
+            <ActivityIndicator style={styles.listFooter} color={C.blue} />
           ) : null
         }
       />
+
+      {selectMode && (
+        <View style={[styles.actionBar, { paddingBottom: 16 + listBottom - 24 }]}>
+          <Button
+            mode="contained"
+            buttonColor={C.linkBlue}
+            disabled={checkedItems.length === 0 || locked}
+            style={styles.actionButton}
+            contentStyle={styles.actionButtonContent}
+            labelStyle={styles.actionButtonLabel}
+            icon={({ color }) => <MaterialCommunityIcons name="toggle-switch-outline" size={22} color={color} />}
+            onPress={openBulkActivityModal}
+          >
+            {t("prod.changeAvailability", "Change availability")}
+          </Button>
+        </View>
+      )}
+
+      <Snackbar
+        visible={!!snack}
+        onDismiss={() => setSnack(null)}
+        duration={4000}
+        style={[styles.snackbar, snack?.error && styles.snackbarError]}
+        wrapperStyle={{ bottom: selectMode ? 84 + listBottom - 24 : 0 }}
+        action={snack?.undo ? {
+          label: t("prod.undo", "Undo"),
+          textColor: C.snackAction,
+          onPress: () => snack.undo(),
+        } : undefined}
+      >
+        {snack?.text}
+      </Snackbar>
     </View>
   );
 }
@@ -694,110 +896,308 @@ export default function Products({ navigation }) {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
+    backgroundColor: C.screen,
   },
-  container: {
-    flex: 1,
-    justifyContent: "flex-start",
-  },
-  card: {
-    backgroundColor: "#fff",
-    margin: 15,
-    paddingVertical: 5,
-    borderRadius: 10,
-    shadowColor: "#000",
-    shadowOffset: {
-      width: 0,
-      height: 4,
-    },
-    shadowOpacity: 0.3,
-    shadowRadius: 4.65,
-    elevation: 8,
-  },
-  button: {
-    fontSize: 13,
-    marginTop: 25,
-    padding: 1,
-    paddingVertical: 10,
-    paddingHorizontal: 10,
-    borderRadius: 18,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.2,
-    shadowRadius: 3,
-    elevation: 3,
-    justifyContent: "center",
+  closedBanner: {
+    flexDirection: "row",
     alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    backgroundColor: C.amberBg,
   },
-  buttonText: {
-    color: "white",
-    fontSize: 14,
+  closedBannerText: {
+    flex: 1,
+    color: C.amberText,
+    fontSize: 13,
     fontWeight: "500",
   },
-  cardContent: {
+  header: {
+    backgroundColor: C.card,
+    paddingTop: 10,
+    paddingBottom: 12,
+    gap: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: C.cardBorder,
+  },
+  searchRow: {
     flexDirection: "row",
-    alignItems: "flex-start",
-    justifyContent: "space-between",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 12,
   },
-  productName: {
+  searchField: {
     flex: 1,
-    flexShrink: 1,
-    marginRight: 8,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    height: 44,
+    paddingLeft: 12,
+    borderRadius: 12,
+    backgroundColor: C.searchBg,
   },
-  cardActions: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'center',
+  searchInput: {
+    flex: 1,
+    height: 44,
+    fontSize: 15,
+    color: C.text,
+    paddingVertical: 0,
+  },
+  clearSearch: {
+    width: 44,
+    height: 44,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  selectButton: {
+    borderRadius: 12,
+  },
+  categoryRow: {
+    gap: 8,
+    paddingHorizontal: 12,
+  },
+  categoryChip: {
+    height: 36,
+    paddingHorizontal: 14,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: C.border,
+    backgroundColor: C.card,
+    justifyContent: "center",
+  },
+  categoryChipActive: {
+    backgroundColor: C.linkBlue,
+    borderColor: C.linkBlue,
+  },
+  categoryText: {
+    fontSize: 14,
+    fontWeight: "500",
+    color: C.text,
+  },
+  categoryTextActive: {
+    color: "#fff",
+    fontWeight: "600",
+  },
+  segment: {
+    flexDirection: "row",
+    gap: 4,
+    padding: 4,
+    marginHorizontal: 12,
+    borderRadius: 12,
+    backgroundColor: C.segmentBg,
+  },
+  segmentItem: {
+    flex: 1,
+    minHeight: 44,
+    paddingHorizontal: 4,
+    borderRadius: 9,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  segmentItemActive: {
+    backgroundColor: C.card,
+    elevation: 1,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.12,
+    shadowRadius: 2,
+  },
+  segmentLabel: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: C.textMuted,
+  },
+  segmentLabelActive: {
+    color: C.text,
+  },
+  segmentCount: {
+    fontSize: 12,
+    color: C.textMuted,
+  },
+  segmentCountActive: {
+    color: C.darkBlue,
+    fontWeight: "600",
+  },
+  selectionHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    minHeight: 60,
+    paddingHorizontal: 8,
+    backgroundColor: C.chipBg,
+    borderBottomWidth: 1,
+    borderBottomColor: "#cfe2f5",
+  },
+  selectionTitle: {
+    flex: 1,
+    fontSize: 18,
+    fontWeight: "700",
+    color: C.text,
+  },
+  textButtonLabel: {
+    fontSize: 14,
+    fontWeight: "700",
   },
   productList: {
     flex: 1,
   },
+  card: {
+    backgroundColor: C.card,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: C.cardBorder,
+    padding: 12,
+    gap: 10,
+  },
+  cardSelected: {
+    borderWidth: 2,
+    borderColor: C.linkBlue,
+    padding: 11,
+  },
+  cardRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  cardInfo: {
+    flex: 1,
+    gap: 6,
+  },
+  productName: {
+    fontSize: 15,
+    fontWeight: "600",
+    lineHeight: 20,
+    color: C.text,
+  },
+  textOff: {
+    color: C.textMuted,
+  },
+  metaRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 8,
+  },
+  price: {
+    fontSize: 14,
+    fontWeight: "600",
+    color: C.text,
+  },
+  pill: {
+    borderRadius: 12,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    flexShrink: 1,
+  },
+  pillText: {
+    fontSize: 12,
+    fontWeight: "600",
+  },
+  savingText: {
+    fontSize: 12,
+    color: C.textMuted,
+  },
+  checkCircle: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 2,
+    borderColor: C.grey,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  checkCircleOn: {
+    backgroundColor: C.linkBlue,
+    borderColor: C.linkBlue,
+  },
+  cardFooter: {
+    gap: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: C.dividerSoft,
+  },
+  channelRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 8,
+  },
+  // Full-width outlined button, the same style as "Track the courier" on order cards.
+  ingredientsButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    minHeight: 44,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: C.border,
+    backgroundColor: C.card,
+  },
+  linkText: {
+    flex: 1,
+    color: C.linkBlue,
+    fontSize: 14,
+    fontWeight: "600",
+  },
+  pressed: {
+    opacity: 0.7,
+  },
+  emptyState: {
+    alignItems: "center",
+    gap: 12,
+    marginTop: 48,
+    paddingHorizontal: 32,
+  },
+  emptyTitle: {
+    fontSize: 16,
+    fontWeight: "600",
+    color: C.text,
+    textAlign: "center",
+  },
+  emptyButton: {
+    borderColor: C.linkBlue,
+  },
   listFooter: {
     marginVertical: 16,
   },
-  buttonContainer: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginTop: 10,
-    marginBottom: 10,
-    paddingHorizontal: 5,
+  actionBar: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingHorizontal: 12,
+    paddingTop: 12,
+    paddingBottom: 16,
+    backgroundColor: C.card,
+    borderTopWidth: 1,
+    borderTopColor: C.cardBorder,
+    elevation: 8,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.08,
+    shadowRadius: 10,
   },
-  buttonWrapper: {
-    marginHorizontal: 2,
+  actionButton: {
+    borderRadius: 14,
   },
-  buttonLabel: {
-    fontSize: 12,
+  actionButtonContent: {
+    height: 52,
   },
-  filterButton: {
-    backgroundColor: '#3490dc',
-    paddingHorizontal: 4,
+  actionButtonLabel: {
+    fontSize: 16,
+    fontWeight: "700",
   },
-  searchButton: {
-    backgroundColor: '#3490dc',
-    paddingHorizontal: 4,
+  iconButton: {
+    width: 44,
+    height: 44,
+    alignItems: "center",
+    justifyContent: "center",
   },
-  markButton: {
-    backgroundColor: '#3490dc',
-    paddingHorizontal: 4,
+  snackbar: {
+    backgroundColor: C.snackBg,
   },
-  filterPanel: {
-    marginBottom: 8,
-  },
-  chipRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 8,
-  },
-  chip: {
-    backgroundColor: '#e8f1fb',
-    marginBottom: 4,
-  },
-  chipText: {
-    fontSize: 13,
-  },
-  clearFiltersLabel: {
-    fontSize: 13,
-    color: '#3490dc',
+  snackbarError: {
+    backgroundColor: C.redText,
   },
 });

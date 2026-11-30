@@ -37,7 +37,7 @@ const emitRestored = () => {
   eventEmitter.emit(CONNECTION_EVENTS.RESTORED);
 };
 
-export const isConnectivityError = (error) => {
+const isConnectivityError = (error) => {
   if (!error) return false;
 
   const type = error.type || error.code;
@@ -90,10 +90,3 @@ export const dismissConnectionBanner = () => {
 export const requestConnectionRetry = () => {
   eventEmitter.emit(CONNECTION_EVENTS.RETRY);
 };
-
-export const getConnectionMonitorState = () => ({
-  consecutiveFailures,
-  bannerVisible,
-  dismissedUntilSuccess,
-  failureThreshold: FAILURE_THRESHOLD,
-});

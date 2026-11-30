@@ -9,39 +9,31 @@ export function shouldShowErrorToUser(error) {
   return true;
 }
 
+// Error types without an errors.<TYPE> key of their own.
+const TYPE_ALIASES = {
+  UNKNOWN_ERROR: 'UNKNOWN',
+  LOGIN_FAILED: 'LOGIN_ERROR',
+  DELIVERON_NOT_INTEGRATED: null, // dv.needIntegration below
+};
+
+/**
+ * Text for an error, always in the app's language: the translation for its
+ * type. Raw messages (English from code, or the server's language) are never
+ * shown; they stay in the logs.
+ */
 export function getErrorMessage(error, dictionary) {
-  const preferLocalizedTypes = [
-    'LOGIN_ERROR',
-    'VALIDATION_ERROR',
-    'UNAUTHORIZED',
-    'LOGIN_FAILED',
-    'INVALID_CREDENTIALS',
-  ];
-
-  if (
-    preferLocalizedTypes.includes(error?.type) &&
-    dictionary?.[`errors.${error.type}`]
-  ) {
-    return dictionary[`errors.${error.type}`];
+  const type = error?.type;
+  // The caller already passed a text from the dictionary (more specific than the type's).
+  const message = typeof error?.message === 'string' ? error.message.trim() : '';
+  if (message && dictionary && Object.values(dictionary).includes(message)) {
+    return message;
   }
-
-  const rawMessage = error?.message;
-
-  if (typeof rawMessage === 'string' && rawMessage.trim()) {
-    return rawMessage;
+  if (type === 'DELIVERON_NOT_INTEGRATED' && dictionary?.['dv.needIntegration']) {
+    return dictionary['dv.needIntegration'];
   }
-
-  if (rawMessage && typeof rawMessage === 'object') {
-    const flattened = Object.values(rawMessage)
-      .flat()
-      .filter((item) => typeof item === 'string' && item.trim())
-      .join('\n');
-    if (flattened) return flattened;
+  const key = `errors.${TYPE_ALIASES[type] || type}`;
+  if (type && dictionary?.[key]) {
+    return dictionary[key];
   }
-
-  if (dictionary?.[`errors.${error?.type}`]) {
-    return dictionary[`errors.${error.type}`];
-  }
-
-  return dictionary?.['errors.UNKNOWN'] || 'Something went wrong. Please try again later.';
+  return dictionary?.['errors.USER_FRIENDLY'] || dictionary?.['errors.UNKNOWN'] || 'Something went wrong. Please try again later.';
 }

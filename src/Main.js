@@ -14,6 +14,7 @@ import { navigationRef } from './helpers/navigate';
 import RootNavigator from "./RootNavigator";
 import ConnectionStatusBar from './components/generate/ConnectionStatusBar';
 import theme from './core/theme';
+import { AppAlertHost } from './utils/appAlert';
 
 export default function Main({ isConnected }) {
   return (
@@ -26,6 +27,7 @@ export default function Main({ isConnected }) {
               <StatusBar style="auto" />
             </NavigationContainer>
             <ConnectionStatusBar />
+            <AppAlertHost />
           </AuthProvider>
         </LanguageProvider>
       </PaperProvider>
